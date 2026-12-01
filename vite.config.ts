@@ -5,6 +5,8 @@ import { componentTagger } from "lovable-tagger";
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
+  // The Word text shaper uses native top-level await (modern Chrome, Edge, Firefox and Safari).
+  build: { target: "es2022" },
   server: {
     host: "::",
     port: 8080,

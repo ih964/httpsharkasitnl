@@ -28,3 +28,5 @@ supabase/.temp/
 /public/pdfjs-assets/
 
 /public/pdf-editor-assets/
+
+/public/word-editor-assets/
