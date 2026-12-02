@@ -10,7 +10,7 @@ const browser = await chromium.launch({ headless: true });
 const user = { id: '11111111-1111-4111-8111-111111111111', aud: 'authenticated', role: 'authenticated', email: 'fixture@example.invalid', app_metadata: { provider: 'email', providers: ['email'] }, user_metadata: {}, created_at: '2026-01-01T00:00:00Z' };
 const jwt = [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'), Buffer.from(JSON.stringify({ sub: user.id, aud: 'authenticated', exp: Math.floor(Date.now()/1000)+3600, role: 'authenticated' })).toString('base64url'), 'synthetic-test-signature'].join('.');
 const ticket = { id: '22222222-2222-4222-8222-222222222222', subject: 'Test: printerinstellingen', ticket_no: 42, status: 'nieuw', priority: 'normaal', customer_id: user.id, last_activity_at: '2026-11-04T10:00:00Z' };
-const addresses = { info: 'info@harkasit.nl', administratie: 'administratie@harkasit.nl', support: 'support@harkasit.nl', webbuilder_info: 'info@harkaswebbuilder.nl', webbuilder_admin: 'admin@harkaswebbuilder.nl' };
+const addresses = { info: 'info@harkasit.nl', administratie: 'administratie@harkasit.nl', support: 'support@harkasit.nl', webbuilder_info: 'info@harkaswebbuilder.nl', webbuilder_admin: 'admin@harkaswebbuilder.nl', altijdaanbiedingen: 'info@altijdaanbiedingen.nl' };
 const accounts = Object.keys(addresses);
 const sentFrom = [];
 let sent = 0, privateCalls = 0, failingAccount, failSend = false, sendAttempts = 0, trashCalls = 0;
@@ -80,24 +80,24 @@ try {
   await page.getByRole('heading', { name: /Grip op je werkdag/ }).waitFor({ timeout: 15000 });
   await page.getByText('Bericht voor support', { exact: true }).waitFor();
   assert.equal(await page.locator('.one-metric').count(), 3);
-  assert.equal(await page.locator('.one-mail-row').count(), 4); // Dashboard previews the latest four of five mailboxes.
+  assert.equal(await page.locator('.one-mail-row').count(), 4); // Dashboard previews the latest four of six mailboxes.
   assert.equal(await page.locator('.one-metric').first().locator('strong').innerText(), '3');
   for (const width of [360, 390, 768, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `dashboard overflow at ${width}`);
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  console.log('PASS authenticated dashboard, five mailbox sources, 360/390/768/1280px widths');
+  console.log('PASS authenticated dashboard, six mailbox sources, 360/390/768/1280px widths');
   await page.getByRole('navigation', { name: 'Hoofdnavigatie' }).getByRole('link', { name: 'Mail', exact: true }).click();
   await page.getByText('Bericht voor info', { exact: true }).waitFor();
-  assert.equal(await page.locator('.one-mail-row').count(), 5);
+  assert.equal(await page.locator('.one-mail-row').count(), 6);
   for (const width of [360,390,768,1280]) {
     await page.setViewportSize({ width, height: 900 });
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'five-mailbox inbox overflow at '+width);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'six-mailbox inbox overflow at '+width);
   }
   await page.setViewportSize({ width: 390, height: 844 });
   mkdirSync('test-results', { recursive: true });
-  await page.screenshot({ path: 'test-results/one-five-mailboxes.png', fullPage: true });
+  await page.screenshot({ path: 'test-results/one-six-mailboxes.png', fullPage: true });
   await page.getByText('Bericht voor info', { exact: true }).click();
   await page.getByRole('heading', { name: 'Bericht voor info', exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.XSS), undefined);

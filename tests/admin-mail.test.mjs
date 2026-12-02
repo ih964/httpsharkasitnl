@@ -10,8 +10,8 @@ const draft = { to: recipient, subject: 'Test onderwerp', text: 'Testbericht' };
 const trashQuery = { account: 'info', action: 'trash', uid: '71', uidValidity: '77' };
 const plain = value => JSON.parse(JSON.stringify(value));
 let requests = 0;
-const accounts = { info: 'info@harkasit.nl', administratie: 'administratie@harkasit.nl', support: 'support@harkasit.nl', webbuilder_info: 'info@harkaswebbuilder.nl', webbuilder_admin: 'admin@harkaswebbuilder.nl' };
-const vaultIds = { info: '8aec51a9-3504-447e-99cf-2e5cb6cdea5f', administratie: '8aec51a9-3504-447e-99cf-2e5cb6cdea5f', webbuilder_info: '07b1de96-f2ea-406b-abe5-8e6619576abb', webbuilder_admin: 'c4e70f1e-407a-4a41-a42a-ee91e77c14d7' };
+const accounts = { info: 'info@harkasit.nl', administratie: 'administratie@harkasit.nl', support: 'support@harkasit.nl', webbuilder_info: 'info@harkaswebbuilder.nl', webbuilder_admin: 'admin@harkaswebbuilder.nl', altijdaanbiedingen: 'info@altijdaanbiedingen.nl' };
+const vaultIds = { info: '8aec51a9-3504-447e-99cf-2e5cb6cdea5f', administratie: '8aec51a9-3504-447e-99cf-2e5cb6cdea5f', webbuilder_info: '07b1de96-f2ea-406b-abe5-8e6619576abb', webbuilder_admin: 'c4e70f1e-407a-4a41-a42a-ee91e77c14d7', altijdaanbiedingen: '71db6218-08fe-412d-be52-d9d37a486ea1' };
 
 async function fixture(options = {}) {
   const calls = [], warnings = [];
@@ -205,7 +205,7 @@ for (const account of Object.keys(accounts)) {
   assert.equal(r.code, 200); assert.equal(r.data.sent, true); assert.equal(r.data.saved, true);
   const composed = f.calls.find(call => call[0] === 'compose')[1];
   assert.equal(composed.from.address, accounts[account]);
-  assert.equal(composed.from.name, account.startsWith("webbuilder_") ? "Harkas Webbuilder" : "Harkas IT");
+  assert.equal(composed.from.name, account === "altijdaanbiedingen" ? "Altijdaanbiedingen" : account.startsWith("webbuilder_") ? "Harkas Webbuilder" : "Harkas IT");
   const config = f.calls.find(call => call[0] === 'smtp')[1];
   assert.equal(config.host, 'shared70.cloud86-host.nl'); assert.equal(config.port, 465); assert.equal(config.secure, true);
   assert.equal(config.auth.user, accounts[account]);
@@ -257,7 +257,7 @@ for (const options of [{ failCompose: true }, { invalidComposition: true }, { fa
   assert.equal((await f.run({ account: 'info', action: 'send' }, undefined, 'POST', draft)).code, 503);
   assert(!f.calls.some(call => ['smtp', 'imap'].includes(call[0])));
 }
-console.log('PASS all five SMTP senders, same-message Sent copy, rejection handling, SMTP-first delivery and accepted-but-unsaved outcomes');
+console.log('PASS all six SMTP senders, same-message Sent copy, rejection handling, SMTP-first delivery and accepted-but-unsaved outcomes');
 
 for (const account of Object.keys(accounts)) {
   const f = await fixture({ admin: true, account });
@@ -381,5 +381,5 @@ for (const options of [{ failMove: true }, { moveFalse: true }, { emptyMove: tru
   assert.equal((await f.run(bulkQuery, undefined, 'DELETE', { uids: [71] })).code, 405);
   assert(!f.calls.some(c => c[0] === 'imap'));
 }
-console.log('PASS bulk trash for five accounts: bounded explicit UID arrays, one native MOVE per batch, fail-closed authorization, stale/missing/read-only/no-MOVE guards, incomplete results and no retries');
+console.log('PASS bulk trash for six accounts: bounded explicit UID arrays, one native MOVE per batch, fail-closed authorization, stale/missing/read-only/no-MOVE guards, incomplete results and no retries');
 console.log('ALL ADMIN MAIL TESTS PASSED (' + requests + ' mocked requests; no real e-mail sent or moved).');

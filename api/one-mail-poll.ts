@@ -4,7 +4,7 @@ import { ImapFlow } from 'imapflow';
 import { timingSafeEqual } from 'node:crypto';
 
 // Internal scheduler only. Never accept user-supplied hosts, mailbox addresses or commands.
-const ACCOUNTS = { info: 'info@harkasit.nl', administratie: 'administratie@harkasit.nl', support: 'support@harkasit.nl', webbuilder_info: 'info@harkaswebbuilder.nl', webbuilder_admin: 'admin@harkaswebbuilder.nl' } as const;
+const ACCOUNTS = { info: 'info@harkasit.nl', administratie: 'administratie@harkasit.nl', support: 'support@harkasit.nl', webbuilder_info: 'info@harkaswebbuilder.nl', webbuilder_admin: 'admin@harkaswebbuilder.nl', altijdaanbiedingen: 'info@altijdaanbiedingen.nl' } as const;
 let pool: Pool | undefined;
 function database() {
   if (!pool) {

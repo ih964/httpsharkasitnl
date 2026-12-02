@@ -6,7 +6,7 @@ import { mkdirSync } from 'node:fs';
 const origin = process.env.HARKAS_ONE_TEST_ORIGIN || 'http://127.0.0.1:4173';
 assert.equal(new URL(origin).hostname, '127.0.0.1', 'tests must stay on isolated loopback');
 const browser = await chromium.launch({ headless: true });
-const addresses = { info: 'info@harkasit.nl', administratie: 'administratie@harkasit.nl', support: 'support@harkasit.nl', webbuilder_info: 'info@harkaswebbuilder.nl', webbuilder_admin: 'admin@harkaswebbuilder.nl' };
+const addresses = { info: 'info@harkasit.nl', administratie: 'administratie@harkasit.nl', support: 'support@harkasit.nl', webbuilder_info: 'info@harkaswebbuilder.nl', webbuilder_admin: 'admin@harkaswebbuilder.nl', altijdaanbiedingen: 'info@altijdaanbiedingen.nl' };
 const accounts = Object.keys(addresses);
 const user = { id: '11111111-1111-4111-8111-111111111111', aud: 'authenticated', role: 'authenticated', email: 'fixture@example.invalid', app_metadata: { provider: 'email', providers: ['email'] }, user_metadata: {}, created_at: '2026-01-01T00:00:00Z' };
 const jwt = [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'), Buffer.from(JSON.stringify({ sub: user.id, aud: 'authenticated', exp: Math.floor(Date.now()/1000)+3600, role: 'authenticated' })).toString('base64url'), 'synthetic-test-signature'].join('.');
@@ -94,7 +94,7 @@ async function confirmSelection(page, count) {
 
 try {
   const { page, context, state } = await setup({ responseDelay: 180 });
-  await expect(page.locator('.one-mail-check input')).toHaveCount(10);
+  await expect(page.locator('.one-mail-check input')).toHaveCount(12);
   await expect(page.getByRole('button', { name: 'Verwijderen', exact: true })).toBeDisabled();
   const first = page.getByRole('checkbox', { name: 'Selecteer Test info 1 in info@harkasit.nl', exact: true });
   await first.check();
@@ -104,8 +104,8 @@ try {
   await page.getByRole('button', { name: 'Selectie wissen', exact: true }).click();
   await expect(selectedCount(page)).toHaveText('0 geselecteerd');
   await selectAll(page).check();
-  await expect(selectedCount(page)).toHaveText('10 geselecteerd');
-  await reviewSelection(page, 10);
+  await expect(selectedCount(page)).toHaveText('12 geselecteerd');
+  await reviewSelection(page, 12);
   for (const address of Object.values(addresses)) await expect(page.locator('.one-trash-accounts')).toContainText(address + ': 2');
   for (const width of [360, 390, 768, 1280]) {
     await page.setViewportSize({ width, height: 844 });
@@ -115,7 +115,7 @@ try {
   await page.screenshot({ path: 'test-results/one-bulk-selection-mobile.png', fullPage: true });
   await page.getByRole('button', { name: 'Annuleren', exact: true }).click();
   assert.equal(state.calls.length, 0, 'cancel makes no write requests');
-  await expect(selectedCount(page)).toHaveText('10 geselecteerd');
+  await expect(selectedCount(page)).toHaveText('12 geselecteerd');
   await page.getByRole('button', { name: 'Mailbox info@harkaswebbuilder.nl', exact: true }).click();
   await expect(selectedCount(page)).toHaveText('0 geselecteerd');
   await selectAll(page).check();
@@ -130,28 +130,28 @@ try {
   await page.getByPlaceholder('Zoek afzender of onderwerp…').fill('');
   await page.getByRole('button', { name: 'Alle', exact: true }).click();
   await selectAll(page).check();
-  await reviewSelection(page, 10);
-  await page.getByRole('button', { name: 'Naar prullenbak (10)', exact: true }).evaluate(button => { button.click(); button.click(); });
+  await reviewSelection(page, 12);
+  await page.getByRole('button', { name: 'Naar prullenbak (12)', exact: true }).evaluate(button => { button.click(); button.click(); });
   await expect(page.getByRole('button', { name: 'Mailboxen vernieuwen', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Nieuwe e-mail', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Alle', exact: true })).toBeDisabled();
   await expect(page.getByPlaceholder('Zoek afzender of onderwerp…')).toBeDisabled();
   await expect(page.locator('.one-mail-check input').first()).toBeDisabled();
-  await expect(page.getByRole('status').filter({ hasText: '10 e-mails zijn naar de prullenbak verplaatst.' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '12 e-mails zijn naar de prullenbak verplaatst.' })).toBeVisible();
   await expect(page.locator('.one-mail-row')).toHaveCount(0);
   await expect(selectedCount(page)).toHaveText('0 geselecteerd');
-  assert.equal(state.calls.length, 5, 'one request per mailbox, not per message');
+  assert.equal(state.calls.length, 6, 'one request per mailbox, not per message');
   assert.equal(state.maxActive, 1, 'mailboxes are processed sequentially');
   assert.deepEqual(state.calls.map(call => call.account), accounts);
   assert.ok(state.calls.every(call => call.validity === '12345' && JSON.stringify(call.uids) === '[100,101]'));
-  console.log('PASS five-account selection, same-UID isolation, select all, filters/search, cancel, responsive review, busy controls, sequential confirmed moves and refresh');
+  console.log('PASS six-account selection, same-UID isolation, select all, filters/search, cancel, responsive review, busy controls, sequential confirmed moves and refresh');
   await context.close();
 
   const partial = await setup({ failAccount: 'support' });
   await selectAll(partial.page).check();
-  await confirmSelection(partial.page, 10);
-  await expect(partial.page.getByRole('alert').filter({ hasText: '4 van 10 e-mails bevestigd verplaatst.' })).toBeVisible();
-  await expect(partial.page.locator('.one-mail-row')).toHaveCount(6);
+  await confirmSelection(partial.page, 12);
+  await expect(partial.page.getByRole('alert').filter({ hasText: '4 van 12 e-mails bevestigd verplaatst.' })).toBeVisible();
+  await expect(partial.page.locator('.one-mail-row')).toHaveCount(8);
   await expect(selectedCount(partial.page)).toHaveText('0 geselecteerd');
   assert.equal(partial.state.calls.length, 3, 'first error stops later mailboxes');
   assert.deepEqual(partial.state.calls.map(call => call.account), ['info', 'administratie', 'support']);
@@ -165,24 +165,24 @@ try {
 
   const ambiguous = await setup({ incomplete: true });
   await selectAll(ambiguous.page).check();
-  await confirmSelection(ambiguous.page, 10);
-  await expect(ambiguous.page.getByRole('alert').filter({ hasText: '0 van 10 e-mails bevestigd verplaatst.' })).toBeVisible();
-  await expect(ambiguous.page.locator('.one-mail-row')).toHaveCount(8);
+  await confirmSelection(ambiguous.page, 12);
+  await expect(ambiguous.page.getByRole('alert').filter({ hasText: '0 van 12 e-mails bevestigd verplaatst.' })).toBeVisible();
+  await expect(ambiguous.page.locator('.one-mail-row')).toHaveCount(10);
   assert.equal(ambiguous.state.calls.length, 1, 'incomplete confirmation must not continue or retry');
   await ambiguous.context.close();
   console.log('PASS incomplete delivery confirmation is not reported as success and is not retried');
 
   const stale = await setup();
   await selectAll(stale.page).check();
-  await reviewSelection(stale.page, 10);
+  await reviewSelection(stale.page, 12);
   stale.state.validity = '23456';
-  await stale.page.getByRole('button', { name: 'Naar prullenbak (10)', exact: true }).click();
+  await stale.page.getByRole('button', { name: 'Naar prullenbak (12)', exact: true }).click();
   await expect(stale.page.getByRole('alert').filter({ hasText: 'Test: verouderde berichtverwijzing.' })).toBeVisible();
   await expect(stale.page.locator('.one-mail-row')).toHaveCount(10);
   await expect(selectedCount(stale.page)).toHaveText('0 geselecteerd');
   assert.equal(stale.state.calls.length, 1, 'a stale reference stops all following writes');
   await selectAll(stale.page).check();
-  await reviewSelection(stale.page, 10);
+  await reviewSelection(stale.page, 12);
   await stale.page.getByRole('button', { name: 'Mailboxen vernieuwen', exact: true }).click();
   await expect(stale.page.getByRole('heading', { name: 'Geselecteerde e-mails verwijderen?', exact: true })).toHaveCount(0);
   await expect(selectedCount(stale.page)).toHaveText('0 geselecteerd');
@@ -217,7 +217,7 @@ try {
 
   const abandoned = await setup({ responseDelay: 800 });
   await selectAll(abandoned.page).check();
-  await confirmSelection(abandoned.page, 10);
+  await confirmSelection(abandoned.page, 12);
   await expect.poll(() => abandoned.state.calls.length).toBe(1);
   await abandoned.page.goBack();
   await abandoned.page.getByRole('heading', { name: /Grip op je werkdag/ }).waitFor();

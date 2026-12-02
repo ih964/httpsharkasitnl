@@ -6,8 +6,8 @@ import nodemailer from "nodemailer";
 
 const HOST = "shared70.cloud86-host.nl";
 const AUTH_URL = process.env.HARKAS_SUPABASE_URL || "https://uqkrxzlkvjdmebsbdrmb.supabase.co";
-const ACCOUNTS = { info: 'info@harkasit.nl', administratie: 'administratie@harkasit.nl', support: 'support@harkasit.nl', webbuilder_info: 'info@harkaswebbuilder.nl', webbuilder_admin: 'admin@harkaswebbuilder.nl' } as const;
-const MAIL_VAULT_IDS = { info: '8aec51a9-3504-447e-99cf-2e5cb6cdea5f', administratie: '8aec51a9-3504-447e-99cf-2e5cb6cdea5f', webbuilder_info: '07b1de96-f2ea-406b-abe5-8e6619576abb', webbuilder_admin: 'c4e70f1e-407a-4a41-a42a-ee91e77c14d7' } as const;
+const ACCOUNTS = { info: 'info@harkasit.nl', administratie: 'administratie@harkasit.nl', support: 'support@harkasit.nl', webbuilder_info: 'info@harkaswebbuilder.nl', webbuilder_admin: 'admin@harkaswebbuilder.nl', altijdaanbiedingen: 'info@altijdaanbiedingen.nl' } as const;
+const MAIL_VAULT_IDS = { info: '8aec51a9-3504-447e-99cf-2e5cb6cdea5f', administratie: '8aec51a9-3504-447e-99cf-2e5cb6cdea5f', webbuilder_info: '07b1de96-f2ea-406b-abe5-8e6619576abb', webbuilder_admin: 'c4e70f1e-407a-4a41-a42a-ee91e77c14d7', altijdaanbiedingen: '71db6218-08fe-412d-be52-d9d37a486ea1' } as const;
 let pool: Pool | undefined;
 function db() {
   if (!pool) {
@@ -104,7 +104,7 @@ export default async function handler(req: any, res: any) {
       stage = "compose";
       // Build one RFC822 message for SMTP and the optional Sent copy.
       const composer = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: "windows" });
-      const built = await composer.sendMail({ from: { name: input.address.endsWith("@harkaswebbuilder.nl") ? "Harkas Webbuilder" : "Harkas IT", address: input.address }, ...composed });
+      const built = await composer.sendMail({ from: { name: input.address === ACCOUNTS.altijdaanbiedingen ? "Altijdaanbiedingen" : input.address.endsWith("@harkaswebbuilder.nl") ? "Harkas Webbuilder" : "Harkas IT", address: input.address }, ...composed });
       if (!Buffer.isBuffer(built.message)) throw new MailError("E-mail kon niet worden opgebouwd.", 503);
       stage = "smtp";
       const transport = nodemailer.createTransport({ host: HOST, port: 465, secure: true, auth: { user: input.address, pass: password }, connectionTimeout: 8000, greetingTimeout: 8000, socketTimeout: 12000, logger: false });

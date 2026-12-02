@@ -1,6 +1,6 @@
 // Decrypt only fixed, owner-configured mail credentials inside the trusted backend.
 // Never log these values, expose them to a browser or follow redirects.
-const MAIL_VAULT_IDS = { sharedPassword: '8aec51a9-3504-447e-99cf-2e5cb6cdea5f', webbuilder_info: '07b1de96-f2ea-406b-abe5-8e6619576abb', webbuilder_admin: 'c4e70f1e-407a-4a41-a42a-ee91e77c14d7' } as const;
+const MAIL_VAULT_IDS = { sharedPassword: '8aec51a9-3504-447e-99cf-2e5cb6cdea5f', webbuilder_info: '07b1de96-f2ea-406b-abe5-8e6619576abb', webbuilder_admin: 'c4e70f1e-407a-4a41-a42a-ee91e77c14d7', altijdaanbiedingen: '71db6218-08fe-412d-be52-d9d37a486ea1' } as const;
 function decode(value: string) { return Uint8Array.from(atob(value), c => c.charCodeAt(0)); }
 export async function pollMail(db: any, cfg: any): Promise<boolean> {
   try {
@@ -25,7 +25,7 @@ export async function pollMail(db: any, cfg: any): Promise<boolean> {
     const response = await fetch('https://www.harkasit.nl/api/one-mail-poll', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(45000),
       headers: { 'Content-Type': 'application/json', 'x-one-cron': cfg.cron_secret },
-      body: JSON.stringify({ sharedPassword: passwords.sharedPassword, mailboxPasswords: { webbuilder_info: passwords.webbuilder_info, webbuilder_admin: passwords.webbuilder_admin } }),
+      body: JSON.stringify({ sharedPassword: passwords.sharedPassword, mailboxPasswords: { webbuilder_info: passwords.webbuilder_info, webbuilder_admin: passwords.webbuilder_admin, altijdaanbiedingen: passwords.altijdaanbiedingen } }),
     });
     if (!response.ok || (await response.json()).ok !== true) return false;
     const updated = await db.from('one_push_config').update({ mail_last_success_at: new Date().toISOString() }).eq('singleton', true);

@@ -55,20 +55,20 @@ let res = response(); await handler({ method: 'GET', headers: {} }, res); assert
 res = response(); await handler({ method: 'POST', headers: {} }, res); assert.equal(res.code, 401); assert.equal(calls.length, 0);
 res = response(); await handler({ method: 'POST', headers: { 'x-one-cron': 'b'.repeat(64) } }, res); assert.equal(res.code, 401); assert.equal(connectionCount, 0);
 env.VERCEL_ENV = 'preview';
-res = response(); await handler({ method: 'POST', headers: { 'x-one-cron': token }, body: { sharedPassword: 'synthetic-only', mailboxPasswords: { webbuilder_info: 'builder-info-only', webbuilder_admin: 'builder-admin-only' } } }, res); assert.equal(res.code, 409); assert.equal(connectionCount, 0);
+res = response(); await handler({ method: 'POST', headers: { 'x-one-cron': token }, body: { sharedPassword: 'synthetic-only', mailboxPasswords: { webbuilder_info: 'builder-info-only', webbuilder_admin: 'builder-admin-only', altijdaanbiedingen: 'shop-only' } } }, res); assert.equal(res.code, 409); assert.equal(connectionCount, 0);
 env.VERCEL_ENV = 'production';
 calls.length = 0;
-res = response(); await handler({ method: 'POST', headers: { 'x-one-cron': token }, body: { sharedPassword: 'synthetic-only', mailboxPasswords: { webbuilder_info: 'builder-info-only', webbuilder_admin: 'builder-admin-only' } } }, res);
-assert.equal(res.code, 200); assert.equal(res.data.results.length, 5);
+res = response(); await handler({ method: 'POST', headers: { 'x-one-cron': token }, body: { sharedPassword: 'synthetic-only', mailboxPasswords: { webbuilder_info: 'builder-info-only', webbuilder_admin: 'builder-admin-only', altijdaanbiedingen: 'shop-only' } } }, res);
+assert.equal(res.code, 200); assert.equal(res.data.results.length, 6);
 assert.equal(calls.some(x => x.sql.includes('insert into public.one_mail_events')), false, 'initial baseline never notifies old mail');
 assert.equal(connections.every(x => x.secure && x.logger === false), true);
 cursor = { uid_validity: '123', last_uid: '10', initialized_at: new Date(Date.now() - 120000) };
 messages = [{ uid: 11, internalDate: new Date() }, { uid: 12, internalDate: new Date(Date.now() - 86400000) }];
 calls.length = 0;
-res = response(); await handler({ method: 'POST', headers: { 'x-one-cron': token }, body: { sharedPassword: 'synthetic-only', mailboxPasswords: { webbuilder_info: 'builder-info-only', webbuilder_admin: 'builder-admin-only' } } }, res);
+res = response(); await handler({ method: 'POST', headers: { 'x-one-cron': token }, body: { sharedPassword: 'synthetic-only', mailboxPasswords: { webbuilder_info: 'builder-info-only', webbuilder_admin: 'builder-admin-only', altijdaanbiedingen: 'shop-only' } } }, res);
 assert.equal(res.code, 200);
 const insertions = calls.filter(x => x.sql.includes('insert into public.one_mail_events'));
-assert.equal(insertions.length, 5);
+assert.equal(insertions.length, 6);
 for (const insert of insertions) { assert.match(insert.sql, /on conflict\(account,uid_validity,uid\) do nothing/); assert.equal(JSON.parse(insert.args[2]).length, 1); assert.equal(JSON.parse(insert.args[2])[0].uid, 11); }
 assert.equal(JSON.stringify(res.data).includes('synthetic-only'), false);
 const edge = readFileSync(new URL('../supabase/functions/harkas-one-push/index.ts', import.meta.url), 'utf8');
@@ -80,17 +80,17 @@ console.log('PASS mail baseline, new-only arrivals, UID bounds, readonly metadat
 // A missing builder credential must fail only that mailbox, not substitute the IT password.
 const beforePartial = connections.length;
 res = response();
-await handler({ method: 'POST', headers: { 'x-one-cron': token }, body: { sharedPassword: 'synthetic-only', mailboxPasswords: { webbuilder_info: 'builder-info-only' } } }, res);
+await handler({ method: 'POST', headers: { 'x-one-cron': token }, body: { sharedPassword: 'synthetic-only', mailboxPasswords: { webbuilder_info: 'builder-info-only', altijdaanbiedingen: 'shop-only' } } }, res);
 assert.equal(res.code, 503);
 assert.equal(res.data.results.filter(r => r.failed).length, 1);
 assert.equal(res.data.results.find(r => r.failed).account, 'webbuilder_admin');
-assert.equal(connections.length - beforePartial, 4);
+assert.equal(connections.length - beforePartial, 5);
 assert.equal(connections.find(c => c.auth.user === 'info@harkaswebbuilder.nl').auth.pass, 'builder-info-only');
 assert.equal(connections.find(c => c.auth.user === 'admin@harkaswebbuilder.nl').auth.pass, 'builder-admin-only');
 for (const secret of ['builder-info-only', 'builder-admin-only']) assert.equal(JSON.stringify(res.data).includes(secret), false);
 
 // Verify runtime allowlists remain identical across UI, API, polling and push payloads.
-const expected = { info: 'info@harkasit.nl', administratie: 'administratie@harkasit.nl', support: 'support@harkasit.nl', webbuilder_info: 'info@harkaswebbuilder.nl', webbuilder_admin: 'admin@harkaswebbuilder.nl' };
+const expected = { info: 'info@harkasit.nl', administratie: 'administratie@harkasit.nl', support: 'support@harkasit.nl', webbuilder_info: 'info@harkaswebbuilder.nl', webbuilder_admin: 'admin@harkaswebbuilder.nl', altijdaanbiedingen: 'info@altijdaanbiedingen.nl' };
 function evaluate(relative) {
  const result = {};
  const text = readFileSync(new URL(relative, import.meta.url), 'utf8');
@@ -109,16 +109,16 @@ for (const [account,address] of Object.entries(expected)) {
 }
 for (const account of ['constructor','__proto__','unknown']) assert.equal(mailPayload({account,uid:41,uid_validity:'99'}, 'test'),null);
 assert.equal(mailPayload({account:'webbuilder_info',uid:'1&evil=1',uid_validity:'99'}, 'test'),null);
-console.log('PASS five mailbox credential isolation, partial failures, domain-correct push payloads and fixed-account validation.');
+console.log('PASS six mailbox credential isolation, partial failures, domain-correct push payloads and fixed-account validation.');
 
 // A failed checkout stays isolated to one account, and IMAP connects before DB locks.
 order.length = 0;
 failNextCheckout = true;
 res = response();
-await handler({ method: 'POST', headers: { 'x-one-cron': token }, body: { sharedPassword: 'synthetic-only', mailboxPasswords: { webbuilder_info: 'builder-info-only', webbuilder_admin: 'builder-admin-only' } } }, res);
+await handler({ method: 'POST', headers: { 'x-one-cron': token }, body: { sharedPassword: 'synthetic-only', mailboxPasswords: { webbuilder_info: 'builder-info-only', webbuilder_admin: 'builder-admin-only', altijdaanbiedingen: 'shop-only' } } }, res);
 assert.equal(res.code, 503);
 assert.equal(res.data.results.filter(r => r.failed).length, 1);
-assert.equal(res.data.results.filter(r => !r.failed).length, 4);
+assert.equal(res.data.results.filter(r => !r.failed).length, 5);
 assert.equal(releases, connectionCount, 'every acquired database client is released');
 assert.equal(new URL(poolConfigs[0].connectionString).port,'6543');
 assert.equal(poolConfigs[0].max,2);

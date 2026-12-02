@@ -66,6 +66,14 @@ const mailboxes = [
     url: "https://webmail.harkaswebbuilder.nl/roundcube/index.php?_user=admin%40harkaswebbuilder.nl",
     icon: Mail,
   },
+  {
+    id: "altijdaanbiedingen",
+    label: "Altijdaanbiedingen · Info",
+    email: "info@altijdaanbiedingen.nl",
+    description: "Klantvragen en bestellingen voor Altijdaanbiedingen.",
+    url: "https://webmail.harkasit.nl/roundcube/index.php?_user=info%40altijdaanbiedingen.nl",
+    icon: Inbox,
+  },
 ] as const;
 
 const pleskLinks = [
