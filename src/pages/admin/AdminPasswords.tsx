@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -57,12 +57,54 @@ function generatePassword(length = 20) {
   return out;
 }
 
+// Route the user's copy through the browser's native selection and clipboard event.
+function copyVaultText(value: string) {
+  if (!document.hasFocus()) return false;
+  const previous = document.activeElement;
+  const selection = document.getSelection();
+  const ranges = selection
+    ? Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index).cloneRange())
+    : [];
+  const buffer = document.createElement("textarea");
+  buffer.readOnly = true;
+  buffer.tabIndex = -1;
+  buffer.value = " ";
+  buffer.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none";
+  let handled = false;
+  buffer.addEventListener("copy", (event) => {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData("text/plain", value);
+    event.preventDefault();
+    handled = true;
+  }, { once: true });
+  const container = previous?.closest('[role="dialog"]') ?? document.body;
+  container.appendChild(buffer);
+  try {
+    buffer.focus({ preventScroll: true });
+    buffer.select();
+    return document.execCommand("copy") && handled;
+  } catch {
+    return false;
+  } finally {
+    buffer.remove();
+    if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    if (selection) {
+      selection.removeAllRanges();
+      ranges.forEach((range) => selection.addRange(range));
+    }
+  }
+}
+
+type CopyLabel = "Gebruikersnaam" | "Wachtwoord";
+type ManualCopy = { label: CopyLabel; value: string; visible: boolean };
+
 const AdminPasswords = () => {
   const [items, setItems] = useState<VaultItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [revealed, setRevealed] = useState<Record<string, string>>({});
+  const [manualCopy, setManualCopy] = useState<ManualCopy | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -158,20 +200,25 @@ const AdminPasswords = () => {
     } finally { setBusyId(null); }
   };
 
+  const handleCopy = (value: string, label: CopyLabel) => {
+    if (copyVaultText(value)) {
+      setManualCopy(null);
+      toast({ title: `${label} gekopieerd` });
+      return;
+    }
+    setManualCopy((current) => current?.value === value && current.label === label
+      ? current
+      : { label, value, visible: label === "Gebruikersnaam" });
+  };
+
   const handleCopyPassword = async (id: string) => {
     setBusyId(id);
     try {
-      const pw = revealed[id] ?? await decryptPassword(id);
-      await navigator.clipboard.writeText(pw);
-      toast({ title: "Wachtwoord gekopieerd" });
-    } catch (e: any) {
-      toast({ title: "Kopiëren mislukt", description: e.message, variant: "destructive" });
+      const password = await decryptPassword(id);
+      handleCopy(password, "Wachtwoord");
+    } catch (e: unknown) {
+      toast({ title: "Wachtwoord ophalen mislukt", description: e instanceof Error ? e.message : undefined, variant: "destructive" });
     } finally { setBusyId(null); }
-  };
-
-  const handleCopy = async (text: string, label: string) => {
-    await navigator.clipboard.writeText(text);
-    toast({ title: `${label} gekopieerd` });
   };
 
   const handleSave = async () => {
@@ -194,6 +241,13 @@ const AdminPasswords = () => {
         }
         const { error } = await supabase.from("password_vault").update(payload).eq("id", editing.id);
         if (error) throw error;
+        if (form.password) {
+          setRevealed((previous) => {
+            const next = { ...previous };
+            delete next[editing.id];
+            return next;
+          });
+        }
         toast({ title: "Bijgewerkt" });
       } else {
         if (!form.password) {
@@ -289,7 +343,7 @@ const AdminPasswords = () => {
                           <div className="flex items-center gap-2 text-sm">
                             <span className="text-muted-foreground">Gebruiker:</span>
                             <span className="font-mono">{item.username}</span>
-                            <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => handleCopy(item.username!, "Gebruikersnaam")}>
+                            <Button size="icon" variant="ghost" className="h-6 w-6" aria-label="Gebruikersnaam kopiëren" title="Gebruikersnaam kopiëren" onClick={() => handleCopy(item.username!, "Gebruikersnaam")}>
                               <Copy className="h-3 w-3" />
                             </Button>
                           </div>
@@ -304,7 +358,7 @@ const AdminPasswords = () => {
                         <Button size="sm" variant="outline" disabled={busyId === item.id} onClick={() => handleReveal(item.id)}>
                           {revealed[item.id] ? <><EyeOff className="h-4 w-4" /> Verbergen</> : <><Eye className="h-4 w-4" /> Tonen</>}
                         </Button>
-                        <Button size="sm" variant="outline" disabled={busyId === item.id} onClick={() => handleCopyPassword(item.id)}>
+                        <Button size="sm" variant="outline" aria-label="Wachtwoord kopiëren" disabled={busyId === item.id} onClick={() => handleCopyPassword(item.id)}>
                           <Copy className="h-4 w-4" /> Kopiëren
                         </Button>
                         <Button size="sm" variant="ghost" onClick={() => openEdit(item)}>
@@ -322,6 +376,35 @@ const AdminPasswords = () => {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={manualCopy !== null} onOpenChange={(open) => { if (!open) setManualCopy(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{manualCopy?.label} kopiëren</DialogTitle>
+            <DialogDescription>Het klembord is niet bijgewerkt. Probeer het opnieuw of kopieer de tekst handmatig.</DialogDescription>
+          </DialogHeader>
+          {manualCopy && (
+            <>
+              {manualCopy.visible ? (
+                <div className="space-y-2">
+                  <Input aria-label={manualCopy.label} readOnly autoComplete="off" spellCheck={false}
+                    value={manualCopy.value} onFocus={(event) => event.currentTarget.select()}
+                    onClick={(event) => event.currentTarget.select()} />
+                  <p className="text-sm text-muted-foreground">Klik in het veld en druk op Ctrl+C of ⌘C. Op je telefoon kun je de selectie ingedrukt houden.</p>
+                </div>
+              ) : (
+                <Button variant="outline" onClick={() => setManualCopy({ ...manualCopy, visible: true })}>
+                  Wachtwoord tonen voor handmatig kopiëren
+                </Button>
+              )}
+              <DialogFooter>
+                <Button variant="ghost" onClick={() => setManualCopy(null)}>Sluiten</Button>
+                <Button onClick={() => handleCopy(manualCopy.value, manualCopy.label)}>Opnieuw kopiëren</Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-w-lg">
