@@ -376,7 +376,9 @@ chrome.runtime.onMessageExternal.addListener((msg,sender,reply)=>{
           return {ok:true};
         }
         const group=msg.type==="adminProposeDelegationGroup";
-        const p=group?createGroupProposal(msg.accounts,agentId):createProposal(msg.account,agentId);
+        const proposal=group?createGroupProposal(msg.accounts,agentId):createProposal(msg.account,agentId);
+        // Presentation hint only: never grants access or marks the proposal approved.
+        const p=proposal&&group&&proposal.accounts.length===1&&msg.autoActivate===true?{...proposal,autoActivate:true}:proposal;
         if(!p||!(await chrome.storage.local.get(enabledKey))[enabledKey])return fail("Koppel de agent en sta de websites toe.");
         const accounts=group?p.accounts:[p];
         if(group&&!groupFits(await grants(),accounts))return fail("De groep bevat al gemachtigde websites of overschrijdt de limiet. Vernieuw de selectie.");

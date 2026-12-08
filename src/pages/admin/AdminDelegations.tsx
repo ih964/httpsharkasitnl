@@ -32,7 +32,7 @@ async function central(body:Record<string,unknown>){
   if(!r.data)throw Error("Centrale beveiliging niet beschikbaar.");
   return r.data;
 }
-export default function AdminDelegations({items}:{items:Entry[]}){
+export default function AdminDelegations({items,refreshKey=0}:{items:Entry[];refreshKey?:number}){
   const {session,isAdmin,isLoading,signOut}=useAuth();
   const ownerId=session?.user.id;
   const [local,setLocal]=useState<LocalGrant[]>([]),[server,setServer]=useState<CentralGrant[]>([]);
@@ -64,7 +64,7 @@ export default function AdminDelegations({items}:{items:Entry[]}){
     const listener=()=>{if(document.visibilityState==="visible")void refresh()};
     document.addEventListener("visibilitychange",listener);
     return ()=>document.removeEventListener("visibilitychange",listener);
-  },[ownerId,isAdmin,isLoading]);
+  },[ownerId,isAdmin,isLoading,refreshKey]);
   async function run(work:()=>Promise<void>){
     if(busyRef.current||!ownerId||!isAdmin)return;
     busyRef.current=true;setBusy(true);setMessage("");

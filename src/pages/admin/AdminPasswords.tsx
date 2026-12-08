@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useAuth } from "@/contexts/AuthContext";
+import { accountForEnrollment, prepareNewAccount, activateNewAccount, newAccountPreferenceKey } from "@/lib/new-account-delegation.js";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -28,6 +30,48 @@ function syncExtensionDomains(items: {website_url: string | null}[]) {
   try { runtime.sendMessage("gfklpaehpogdijpdbgfpbgeoaghkbdki",{type:"adminSync",origins},()=>{void runtime.lastError;}); } catch {}
 }
 
+type EnrollmentAccount = {accountId:string;ownerId:string;title:string;origin:string;revision:string};
+type EnrollmentIntent = {account:EnrollmentAccount;notBefore:number;deadline:number};
+const EXTENSION="gfklpaehpogdijpdbgfpbgeoaghkbdki";
+function enrollmentMessage(message:Record<string,unknown>):Promise<any>{
+  const runtime=(window as any).chrome?.runtime;
+  if(location.origin!=="https://www.harkasit.nl"||location.pathname!=="/admin/wachtwoorden"||window.top!==window||!runtime?.sendMessage)
+    return Promise.reject(Error("Open Harkas Admin in de gekoppelde browser."));
+  return new Promise((resolve,reject)=>{
+    const timer=window.setTimeout(()=>reject(Error("Password Manager reageert niet. Herlaad de extensie.")),15000);
+    try{runtime.sendMessage(EXTENSION,message,(r:any)=>{
+      window.clearTimeout(timer);
+      if(runtime.lastError||!r?.ok)reject(Error(r?.message||"Password Manager niet beschikbaar."));
+      else resolve(r);
+    });}catch(e){window.clearTimeout(timer);reject(e);}
+  });
+}
+async function enrollmentCentral(body:Record<string,unknown>){
+  const r=await supabase.functions.invoke("delegated-login",{body});
+  if(r.error){
+    let code="";
+    try{code=(await (r.error as any).context?.json())?.error||"";}catch{}
+    if(code==="fresh_owner_auth_required"||code==="mfa_required")throw Error("Bevestig je identiteit in het centrale machtigingenbeheer. Het opgeslagen account hoeft niet opnieuw aangemaakt te worden.");
+    throw Error("Centrale registratie geweigerd of niet beschikbaar. Controleer het machtigingenbeheer.");
+  }
+  if(!r.data)throw Error("Centrale registratie niet beschikbaar.");
+  return r.data;
+}
+async function sessionOwner(){
+  const {data,error}=await supabase.auth.getSession();
+  return error?null:data.session?.user.id||null;
+}
+async function currentOrigins(){
+  const origins=new Set<string>();
+  for(let offset=0;offset<10000;offset+=250){
+    const {data,error}=await supabase.from("password_vault").select("id,website_url").order("id").range(offset,offset+249);
+    if(error)throw Error("Websites konden niet worden gesynchroniseerd.");
+    for(const row of data||[]){const origin=originOf(row.website_url);if(origin)origins.add(origin);}
+    if(origins.size>1000)throw Error("Te veel websites voor deze versie.");
+    if(!data||data.length<250)return [...origins];
+  }
+  throw Error("Te veel accounts om veilig te synchroniseren.");
+}
 interface VaultItem {
   id: string;
   title: string;
@@ -100,6 +144,12 @@ type CopyLabel = "Gebruikersnaam" | "Wachtwoord";
 type ManualCopy = { label: CopyLabel; value: string; visible: boolean };
 
 const AdminPasswords = () => {
+  const {session,isAdmin}=useAuth();
+  const ownerId=session?.user.id;
+  const [preferAgent,setPreferAgent]=useState(false),[requestAgent,setRequestAgent]=useState(false);
+  const [enrollment,setEnrollment]=useState<EnrollmentIntent|null>(null),[enrollmentMessageText,setEnrollmentMessageText]=useState("");
+  const [enrollmentError,setEnrollmentError]=useState(false),[delegationRefresh,setDelegationRefresh]=useState(0);
+  const saveRef=useRef(false),enrollmentController=useRef<AbortController|null>(null);
   const [items, setItems] = useState<VaultItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -116,7 +166,7 @@ const AdminPasswords = () => {
 
   const [deleteId, setDeleteId] = useState<string | null>(null);
 
-  const load = async () => {
+  const load = async (sync=true) => {
     setLoading(true);
     const { data, error } = await supabase
       .from("password_vault")
@@ -126,12 +176,51 @@ const AdminPasswords = () => {
       toast({ title: "Fout bij laden", description: error.message, variant: "destructive" });
     } else {
       setItems((data ?? []) as VaultItem[]);
-      syncExtensionDomains((data ?? []) as VaultItem[]);
+      if(sync)syncExtensionDomains((data ?? []) as VaultItem[]);
     }
     setLoading(false);
   };
 
   useEffect(() => { load(); }, []);
+  useEffect(()=>{
+    setPreferAgent(false);setRequestAgent(false);setEnrollment(null);setEnrollmentMessageText("");
+    if(ownerId&&isAdmin){try{setPreferAgent(localStorage.getItem(newAccountPreferenceKey(ownerId))==="true");}catch{}}
+    return ()=>{enrollmentController.current?.abort();};
+  },[ownerId,isAdmin]);
+  useEffect(()=>{
+    if(!enrollment||!isAdmin||ownerId!==enrollment.account.ownerId)return;
+    const controller=new AbortController();
+    enrollmentController.current=controller;
+    let timer:number|undefined,running=false,finished=false;
+    const stop=(message:string,error=false)=>{
+      if(controller.signal.aborted)return;
+      finished=true;setEnrollmentMessageText(message);setEnrollmentError(error);
+      setEnrollment(null);setDelegationRefresh(x=>x+1);
+    };
+    async function check(){
+      if(controller.signal.aborted||running||finished)return;
+      if(Date.now()>enrollment!.deadline){stop("Account opgeslagen. Geen tijdige machtigingsbevestiging ontvangen. Je kunt dit account later machtigen.",true);return;}
+      running=true;
+      try{
+        const result=await activateNewAccount({account:enrollment!.account,send:enrollmentMessage,central:enrollmentCentral,
+          sessionOwner,notBefore:enrollment!.notBefore,signal:controller.signal});
+        if(result.state==="active")stop("Account opgeslagen en centraal gemachtigd. De Work Agent kan zelfstandig inloggen.");
+      }catch(e){stop(e instanceof Error?e.message:"Account opgeslagen; centrale activering niet bevestigd.",true);}
+      finally{
+        running=false;
+        if(!controller.signal.aborted&&!finished)timer=window.setTimeout(check,1200);
+      }
+    }
+    const resume=()=>{if(document.visibilityState==="visible"){window.clearTimeout(timer);void check();}};
+    document.addEventListener("visibilitychange",resume);
+    void check();
+    return ()=>{controller.abort();window.clearTimeout(timer);document.removeEventListener("visibilitychange",resume);};
+  },[enrollment,ownerId,isAdmin]);
+  function rememberNewAccountRequests(checked:boolean){
+    if(!ownerId||!isAdmin)return;
+    setPreferAgent(checked);setRequestAgent(checked);
+    try{localStorage.setItem(newAccountPreferenceKey(ownerId),checked?"true":"false");}catch{}
+  }
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -151,6 +240,7 @@ const AdminPasswords = () => {
 
   const openNew = () => {
     setEditing(null);
+    setRequestAgent(!!isAdmin&&preferAgent);
     setForm({ ...emptyForm });
     setShowPwInForm(false);
     setDialogOpen(true);
@@ -158,6 +248,7 @@ const AdminPasswords = () => {
 
   const openEdit = async (item: VaultItem) => {
     setEditing(item);
+    setRequestAgent(false);
     setShowPwInForm(false);
     setForm({
       title: item.title,
@@ -222,11 +313,19 @@ const AdminPasswords = () => {
     } finally { setBusyId(null); }
   };
 
-  const handleSave = async () => {
+  const handleSave = async (trusted:boolean) => {
+    if(saveRef.current)return;
     if (!form.title.trim()) {
       toast({ title: "Titel verplicht", variant: "destructive" }); return;
     }
-    setSaving(true);
+    const enroll=!!(!editing&&requestAgent&&isAdmin&&ownerId);
+    if(enroll&&!trusted){toast({title:"Bevestig deze aanvraag zelf",variant:"destructive"});return;}
+    if(enroll&&enrollment){toast({title:"Er staat al een machtigingsaanvraag open",description:"Rond deze af of stop de automatische registratie.",variant:"destructive"});return;}
+    if(enroll&&!accountForEnrollment({id:"00000000-0000-4000-8000-000000000001",title:form.title.trim(),website_url:form.website_url.trim(),updated_at:"validation"},ownerId)){
+      toast({title:"Geef een geldige, toegestane HTTPS-website op of schakel de machtigingsaanvraag uit.",variant:"destructive"});return;
+    }
+    saveRef.current=true;setSaving(true);
+    let saved: {id:string;title:string;website_url:string|null;updated_at:string}|null=null;
     try {
       const payload: any = {
         title: form.title.trim(),
@@ -253,18 +352,48 @@ const AdminPasswords = () => {
       } else {
         if (!form.password) {
           toast({ title: "Wachtwoord verplicht", variant: "destructive" });
-          setSaving(false); return;
+          return;
         }
         payload.encrypted_password = await encryptPassword(form.password);
-        const { error } = await supabase.from("password_vault").insert(payload);
-        if (error) throw error;
+        if(enroll){
+          const id=crypto.randomUUID();
+          const {error}=await supabase.from("password_vault").insert({...payload,id});
+          if(error)throw error;
+          // The insert is already confirmed. A read-back or enrollment failure
+          // must never encourage the user to create a duplicate vault account.
+          try{
+            const row=await supabase.from("password_vault").select("id,title,website_url,updated_at").eq("id",id).maybeSingle();
+            if(!row.error&&row.data?.id===id)saved=row.data;
+          }catch{}
+        }else{
+          const {error}=await supabase.from("password_vault").insert(payload);
+          if(error)throw error;
+        }
         toast({ title: "Opgeslagen" });
       }
-      setDialogOpen(false);
-      await load();
+      setDialogOpen(false);setForm({...emptyForm});setShowPwInForm(false);
+      if(enroll){
+        setEnrollmentError(false);
+        setEnrollmentMessageText("Account opgeslagen. Beveiligde machtigingsaanvraag voorbereiden…");
+        const account=accountForEnrollment(saved,ownerId);
+        if(!account){setEnrollmentError(true);setEnrollmentMessageText("Account opgeslagen. De machtigingsgegevens konden niet worden geverifieerd. Gebruik het machtigingenbeheer.");}
+        else{
+          const controller=new AbortController();enrollmentController.current=controller;
+          try{
+            const origins=await currentOrigins();
+            const timing=await prepareNewAccount({account,origins,send:enrollmentMessage,sessionOwner,signal:controller.signal});
+            if(!controller.signal.aborted){
+              setEnrollment({account,...timing});
+              setEnrollmentMessageText("Bevestig dit nieuwe account één keer in Password Manager. De centrale activering volgt automatisch.");
+            }
+          }catch(e){if(!controller.signal.aborted){setEnrollmentError(true);setEnrollmentMessageText("Account opgeslagen. "+(e instanceof Error?e.message:"Machtiging niet aangevraagd."));}}
+        }
+      }
+      // The enrollment path already synchronized a freshly paginated domain list.
+      try{await load(!enroll);}catch{toast({title:"Account opgeslagen",description:"Vernieuw de pagina om de kluis bij te werken."});}
     } catch (e: any) {
       toast({ title: "Opslaan mislukt", description: e.message, variant: "destructive" });
-    } finally { setSaving(false); }
+    } finally {saveRef.current=false;setSaving(false);}
   };
 
   const handleDelete = async () => {
@@ -281,7 +410,13 @@ const AdminPasswords = () => {
 
   return (
     <div className="space-y-6">
-      <AdminDelegations items={items} />
+      {enrollmentMessageText&&<Alert variant={enrollmentError?"destructive":"default"}>
+        <AlertTitle>Nieuw account – Work Agent</AlertTitle>
+        <AlertDescription className="space-y-2"><p role="status">{enrollmentMessageText}</p>
+          {enrollment&&<Button size="sm" variant="outline" onClick={()=>{enrollmentController.current?.abort();setEnrollment(null);setEnrollmentError(false);setEnrollmentMessageText("Automatische registratie gestopt. Een reeds verleende machtiging kan in het machtigingenbeheer worden ingetrokken.");setDelegationRefresh(x=>x+1);}}>Automatische registratie stoppen</Button>}
+        </AlertDescription>
+      </Alert>}
+      <AdminDelegations items={items} refreshKey={delegationRefresh} />
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-3xl font-heading font-bold">Wachtwoorden</h1>
@@ -452,10 +587,14 @@ const AdminPasswords = () => {
               <Label>Notities</Label>
               <Textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} rows={3} />
             </div>
+            {!editing&&isAdmin&&<div className="space-y-2 rounded border p-3 text-sm">
+              <label className="flex items-start gap-2"><input type="checkbox" className="mt-1" checked={requestAgent} disabled={saving} onChange={e=>setRequestAgent(e.target.checked)}/><span><strong>Work Agent – zelfstandig inloggen aanvragen</strong><br/>Na opslaan bevestig je het exacte account in Password Manager. Centrale registratie gebeurt vervolgens automatisch, mits je identiteit geldig is.</span></label>
+              <label className="flex items-start gap-2 text-muted-foreground"><input type="checkbox" className="mt-1" checked={preferAgent} disabled={saving} onChange={e=>{if(e.nativeEvent.isTrusted)rememberNewAccountRequests(e.target.checked);}}/><span>Bij nieuwe accounts voortaan standaard aanvragen in deze browser. Dit geeft nog geen inlogmachtiging; elk nieuw account blijft jouw keuze.</span></label>
+            </div>}
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setDialogOpen(false)}>Annuleren</Button>
-            <Button onClick={handleSave} disabled={saving}>{saving ? "Opslaan..." : "Opslaan"}</Button>
+            <Button onClick={e=>void handleSave(e.nativeEvent.isTrusted)} disabled={saving}>{saving ? "Opslaan..." : !editing&&requestAgent&&isAdmin ? "Opslaan en machtiging aanvragen" : "Opslaan"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
