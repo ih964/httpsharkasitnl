@@ -126,3 +126,49 @@ assert.equal((await send(internal,{type:"unpairAgent"},popup)).ok,true);
 assert.equal(local.data[GRANTS_KEY].length,0);
 assert.equal((await send(external,request,companion)).ok,false);
 console.log("Integrated synthetic extension flow: owner proposal/confirmation, no self-approval, grant, independent fill, exact account, status, revocation, replay, permission and unpair passed.");
+
+
+// Group flow: synthetic independent accounts, a single trusted owner approval,
+// per-account central proof, no implicit site access or replacement.
+local.data.approvedWorkAgentId=agent;
+const secondOrigin="https://second.example.test:8443";
+const second={...account,accountId:crypto.randomUUID(),title:"Synthetic second",origin:secondOrigin};
+const unknown={...second,accountId:crypto.randomUUID(),origin:"https://unknown.example.test"};
+local.data.recognizedOrigins=[origin,secondOrigin];
+const groupMessage={type:"adminProposeDelegationGroup",accounts:[account,second]};
+assert.equal((await send(external,groupMessage,companion)).ok,false);
+assert.equal((await send(external,{...groupMessage,accounts:[account,unknown]},vault)).ok,false);
+assert.equal((await send(external,{...groupMessage,accounts:[account,account]},vault)).ok,false);
+assert.equal(local.data[GRANTS_KEY].length,0);
+const requested=await send(external,groupMessage,vault);
+assert.ok(requested.ok&&requested.approvalRequired);
+let batch=Object.values(session.data[PROPOSALS_KEY]).find(x=>x.kind==="group");
+let batchUi={id,url:"chrome-extension://"+id+"/permissions.html#proposal="+batch.id,tab:{id:batch.tabId,incognito:false},frameId:0};
+assert.equal(batch.accounts.length,2);
+assert.equal((await send(internal,{type:"approveDelegationGroup",proposalId:batch.id},manage)).ok,false);
+assert.equal((await send(external,{type:"approveDelegationGroup",proposalId:batch.id},companion)).ok,false);
+assert.equal((await send(internal,{type:"approveDelegation",proposalId:batch.id},batchUi)).ok,false);
+assert.equal(local.data[GRANTS_KEY].length,0);
+permission=false;
+assert.equal((await send(internal,{type:"approveDelegationGroup",proposalId:batch.id},batchUi)).ok,false);
+assert.equal(local.data[GRANTS_KEY].length,0,"group permission failure is atomic");
+permission=true;
+assert.deepEqual(await send(internal,{type:"approveDelegationGroup",proposalId:batch.id},batchUi),{ok:true,count:2});
+assert.equal(local.data[GRANTS_KEY].length,2);
+assert.ok(local.data[GRANTS_KEY].every(g=>!g.centralRegistered));
+assert.equal((await send(internal,{type:"approveDelegationGroup",proposalId:batch.id},batchUi)).ok,false,"group replay");
+assert.equal((await send(external,groupMessage,vault)).ok,false,"bulk must not overwrite");
+for(const g of local.data[GRANTS_KEY]){
+ const result=await send(external,{type:"adminRegistrationProof",grantId:g.id,ownerId:owner},vault);
+ assert.ok(result.ok&&validProof(result.proof));
+ assert.equal(result.proof.accountId,g.accountId);
+ assert.equal(result.proof.origin,g.origin);
+ assert.ok(await verifyProof(result.proof,result.proof.signKey));
+ assert.equal((await send(external,{type:"adminMarkRegistered",grantId:g.id,ownerId:owner,profileId:g.profileId},vault)).ok,true);
+}
+assert.ok(local.data[GRANTS_KEY].every(g=>g.centralRegistered));
+const firstId=local.data[GRANTS_KEY][0].id;
+assert.equal((await send(internal,{type:"revokeDelegation",grantId:firstId},manage)).ok,true);
+assert.equal(local.data[GRANTS_KEY].length,1);
+assert.equal(local.data[GRANTS_KEY][0].origin,secondOrigin);
+console.log("Bulk worker integration: trusted one-time group confirmation, denial, atomic permission check, replay protection, signed individual activation and selective revocation passed.");

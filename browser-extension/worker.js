@@ -1,6 +1,7 @@
 import { ADMIN, BRIDGE, TTL, originOf, isBridge, canFill, hostPattern } from "./security.js";
 import { loginForm } from "./form.js";
 import { identity, signedProof, decryptEnvelope } from "./central-identity.js";
+import { createGroupProposal, confirmGroupProposal, groupFits, appendGroup } from "./bulk-delegations.js";
 import { ENROLL_MS, uuid, validProof } from "./central-protocol.mjs";
 import { GRANTS_KEY, PROPOSALS_KEY, createProposal, confirmProposal, activeGrant, selectGrant, matchesGrant, putGrant, grantMetadata } from "./delegation-store.js";
 const resultPrefix="delegatedResult:";
@@ -225,6 +226,21 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
           const proposal=p?.tabId===sender.tab.id&&p.expiresAt>Date.now()?p:null;
           return {ok:true,proposal,grants:(await grants()).filter(g=>activeGrant(g,agentId)).map(grantMetadata)};
         }
+        if(msg.type==="approveDelegationGroup"){
+          const p=await readProposal(msg.proposalId);
+          if(!p||p.tabId!==sender.tab.id||p.kind!=="group")return fail("Open het oorspronkelijke groepsverzoek.");
+          const list=confirmGroupProposal(p,agentId);
+          if(!list||!(await chrome.storage.local.get(enabledKey))[enabledKey])return fail("Groepsverzoek verlopen of websiteherkenning niet actief.");
+          const before=await grants(),domains=new Set(await known());
+          if(!groupFits(before,list))return fail("Een account is al gemachtigd of de limiet is bereikt. Maak een nieuwe selectie.");
+          for(const g of list)if(!domains.has(g.origin)||!await hasSite(g.origin))return fail("Niet alle gekozen websites zijn toegestaan. Er is niets opgeslagen.");
+          const profile=await identity(),next=appendGroup(before,list,profile.profileId);
+          if(!next)return fail("Groepsverzoek niet geldig. Er is niets opgeslagen.");
+          // One atomic local store write, only after the trusted consent page.
+          await chrome.storage.local.set({[GRANTS_KEY]:next});
+          await dropProposal(p.id);
+          return {ok:true,count:list.length};
+        }
         if(msg.type==="approveDelegation"){
           const p=await readProposal(msg.proposalId);
           if(!p||p.tabId!==sender.tab.id)return fail("Open het oorspronkelijke bevestigingstabblad.");
@@ -329,12 +345,12 @@ chrome.runtime.onMessageExternal.addListener((msg,sender,reply)=>{
         return start("fill",tab,true);
       });
     }
-    if(["adminDelegationList","adminProposeDelegation","adminOpenDelegations","adminRegistrationProof","adminMarkRegistered","adminRevokeDelegation"].includes(msg?.type)){
+    if(["adminDelegationList","adminProposeDelegation","adminProposeDelegationGroup","adminOpenDelegations","adminRegistrationProof","adminMarkRegistered","adminRevokeDelegation"].includes(msg?.type)){
       if(!trustedAdminVault(sender)||sender.tab.incognito)return fail("Open Harkas Admin zelf.");
       return serialized(async()=>{
         const agentId=await pairedAgent();
         if(msg.type==="adminDelegationList"){
-          return {ok:true,grants:(await grants()).filter(g=>g.ownerId===msg.ownerId&&activeGrant(g,agentId)).map(grantMetadata),paired:agentIdValid(agentId)};
+          return {ok:true,grants:(await grants()).filter(g=>g.ownerId===msg.ownerId&&activeGrant(g,agentId)).map(grantMetadata),paired:agentIdValid(agentId),bulkDelegations:true};
         }
         if(msg.type==="adminOpenDelegations"){
           await chrome.tabs.create({url:chrome.runtime.getURL("permissions.html"),active:true});return {ok:true};
@@ -359,8 +375,13 @@ chrome.runtime.onMessageExternal.addListener((msg,sender,reply)=>{
           await revokeGrants((await grants()).filter(g=>g.id===msg.grantId&&g.ownerId===msg.ownerId).map(g=>g.id));
           return {ok:true};
         }
-        const p=createProposal(msg.account,agentId);
-        if(!p||!(await known()).includes(p.origin)||!await hasSite(p.origin)||!(await chrome.storage.local.get(enabledKey))[enabledKey])return fail("Koppel de agent en sta de website toe.");
+        const group=msg.type==="adminProposeDelegationGroup";
+        const p=group?createGroupProposal(msg.accounts,agentId):createProposal(msg.account,agentId);
+        if(!p||!(await chrome.storage.local.get(enabledKey))[enabledKey])return fail("Koppel de agent en sta de websites toe.");
+        const accounts=group?p.accounts:[p];
+        if(group&&!groupFits(await grants(),accounts))return fail("De groep bevat al gemachtigde websites of overschrijdt de limiet. Vernieuw de selectie.");
+        const domains=new Set(await known());
+        for(const a of accounts)if(!domains.has(a.origin)||!await hasSite(a.origin))return fail("Niet alle geselecteerde websites zijn toegestaan. Synchroniseer en controleer de herkenning.");
         await saveProposal(p);
         try{
           const tab=await chrome.tabs.create({url:chrome.runtime.getURL("permissions.html")+"#"+new URLSearchParams({proposal:p.id}),active:true});

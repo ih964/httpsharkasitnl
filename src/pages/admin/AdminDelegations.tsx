@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { originOf } from "../../../browser-extension/security.js";
-type Entry = { id: string; title: string; website_url: string | null; updated_at: string };
+import { selectUnambiguous, toggleAccount, activateGroup } from "../../../browser-extension/bulk-delegations.js";
+type Entry = { id: string; title: string; username?: string | null; website_url: string | null; updated_at: string };
 type LocalGrant = { id:string; accountId:string; title:string; origin:string; revision:string; approvedAt:number; expiresAt:number; profileId:string|null; centralRegistered:boolean };
 type CentralGrant = {id:string;account_id:string;origin:string;revision:string;profile_id:string;expires_at_ms:number;revoked_at:string|null};
 const EXTENSION="gfklpaehpogdijpdbgfpbgeoaghkbdki";
@@ -37,28 +38,38 @@ export default function AdminDelegations({items}:{items:Entry[]}){
   const [local,setLocal]=useState<LocalGrant[]>([]),[server,setServer]=useState<CentralGrant[]>([]);
   const [paired,setPaired]=useState(false),[selected,setSelected]=useState(""),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
   const [ready,setReady]=useState(false);
+  const [bulk,setBulk]=useState(false),[selectedIds,setSelectedIds]=useState<string[]>([]),[query,setQuery]=useState("");
+  const busyRef=useRef(false);
   const [factor,setFactor]=useState(""),[code,setCode]=useState("");
   const candidates=useMemo(()=>items.filter(x=>!!originOf(x.website_url)&&x.updated_at&&!["www.harkasit.nl","harkasit.nl"].includes(new URL(originOf(x.website_url)!).hostname)),[items]);
+  const capacity=Math.max(0,200-local.length);
+  const available=useMemo(()=>candidates.flatMap(x=>{
+    const origin=originOf(x.website_url);
+    return origin&&!local.some(g=>g.origin===origin)?[{...x,accountId:x.id,origin}]:[];
+  }),[candidates,local]);
+  const chosen=available.filter(x=>selectedIds.includes(x.id));
+  const visible=available.filter(x=>(x.title+" "+x.origin+" "+(x.username||"")).toLowerCase().includes(query.trim().toLowerCase()));
+  useEffect(()=>{setSelectedIds(ids=>ids.filter(id=>available.some(x=>x.id===id)).slice(0,capacity));},[available,capacity]);
   async function refresh(){
     if(!ownerId||!isAdmin)return;
     const r=await Promise.allSettled([central({action:"list"}),send({type:"adminDelegationList",ownerId})]);
     if(r[0].status==="fulfilled"){setServer(Array.isArray(r[0].value.grants)?r[0].value.grants:[]);setReady(true);}
     else{setServer([]);setReady(false);setMessage("Centrale beveiliging niet beschikbaar; nieuwe machtigingen zijn geblokkeerd.");}
-    if(r[1].status==="fulfilled"){setLocal(Array.isArray(r[1].value.grants)?r[1].value.grants:[]);setPaired(r[1].value.paired===true);}
-    else{setLocal([]);setPaired(false);}
+    if(r[1].status==="fulfilled"){setLocal(Array.isArray(r[1].value.grants)?r[1].value.grants:[]);setPaired(r[1].value.paired===true);setBulk(r[1].value.bulkDelegations===true);}
+    else{setLocal([]);setPaired(false);setBulk(false);}
   }
   useEffect(()=>{
-    if(isLoading||!ownerId||!isAdmin){setServer([]);setLocal([]);setReady(false);setPaired(false);return;}
+    if(isLoading||!ownerId||!isAdmin){setServer([]);setLocal([]);setReady(false);setPaired(false);setBulk(false);setSelectedIds([]);return;}
     void refresh();
     const listener=()=>{if(document.visibilityState==="visible")void refresh()};
     document.addEventListener("visibilitychange",listener);
     return ()=>document.removeEventListener("visibilitychange",listener);
   },[ownerId,isAdmin,isLoading]);
   async function run(work:()=>Promise<void>){
-    if(busy||!ownerId||!isAdmin)return;
-    setBusy(true);setMessage("");
+    if(busyRef.current||!ownerId||!isAdmin)return;
+    busyRef.current=true;setBusy(true);setMessage("");
     try{await work();}catch(e){setMessage(e instanceof Error?e.message:"Actie geweigerd.");}
-    finally{setBusy(false);}
+    finally{busyRef.current=false;setBusy(false);}
   }
   async function propose(){
     if(!ready||!paired)return;
@@ -67,8 +78,15 @@ export default function AdminDelegations({items}:{items:Entry[]}){
     await send({type:"adminProposeDelegation",account:{accountId:entry.id,ownerId,title:entry.title,origin,revision:entry.updated_at}});
     setMessage("Bevestig het account in het geopende Password Manager-tabblad en activeer de machtiging daarna centraal.");
   }
-  async function activate(g:LocalGrant){
-    if(!ready||!paired)return;
+  async function proposeGroup(){
+    if(!ready||!paired||!bulk||!chosen.length||chosen.length>capacity)throw Error("Maak eerst een geldige selectie.");
+    const accounts=chosen.map(x=>({accountId:x.id,ownerId,title:x.title,origin:x.origin,revision:x.updated_at}));
+    await send({type:"adminProposeDelegationGroup",accounts});
+    setMessage("Controleer en bevestig de "+accounts.length+" gekozen accounts één keer in Password Manager. Activeer daarna de bevestigde groep centraal.");
+  }
+  async function activateOne(g:LocalGrant){
+    if(!ready||!paired)throw Error("Centrale beveiliging of de extensie is niet beschikbaar.");
+    if(g.centralRegistered)throw Error("Deze lokale machtiging is al geregistreerd. Controleer de centrale status.");
     const existing=server.find(x=>x.id===g.id&&!x.revoked_at&&Number(x.expires_at_ms)>Date.now()&&x.profile_id===g.profileId&&x.account_id===g.accountId&&x.revision===g.revision&&x.origin===g.origin);
     if(!existing){
       const proof=await send({type:"adminRegistrationProof",grantId:g.id,ownerId});
@@ -76,7 +94,18 @@ export default function AdminDelegations({items}:{items:Entry[]}){
       if(!result.ok||result.grantId!==g.id||result.profileId!==g.profileId)throw Error("Registratie niet bevestigd.");
     }
     await send({type:"adminMarkRegistered",grantId:g.id,ownerId,profileId:g.profileId});
-    await refresh();setMessage("Centrale machtiging geactiveerd voor dit browserprofiel.");
+  }
+  async function activate(g:LocalGrant){
+    try{await activateOne(g);setMessage("Centrale machtiging geactiveerd voor dit browserprofiel.");}
+    finally{await refresh();}
+  }
+  async function activateMany(group:LocalGrant[]){
+    if(!group.length)return;
+    const r=await activateGroup(group,activateOne,(p:{completed:number;failed:number;total:number})=>{
+      setMessage(p.completed+" van "+p.total+" centraal geactiveerd; "+p.failed+" geweigerd.");
+    });
+    await refresh();
+    setMessage(r.completed.length+" van "+group.length+" centraal geactiveerd."+ (r.failed.length?" "+r.failed.length+" geweigerd; "+r.remaining.length+" niet gestart. "+r.failed[0].message:" De geselecteerde accounts zijn klaar voor zelfstandig inloggen."));
   }
   async function revoke(g:CentralGrant){
     const r=await central({action:"revoke",grantId:g.id});
@@ -101,15 +130,34 @@ export default function AdminDelegations({items}:{items:Entry[]}){
   if(!isAdmin||!ownerId)return null;
   const active=server.filter(g=>!g.revoked_at&&Number(g.expires_at_ms)>Date.now());
   const pending=local.filter(g=>!g.centralRegistered||!active.some(x=>x.id===g.id));
+  const activatable=pending.filter(g=>!g.centralRegistered&&(
+    active.some(x=>x.id===g.id&&x.profile_id===g.profileId&&x.revision===g.revision&&x.account_id===g.accountId&&x.origin===g.origin)||
+    (!server.some(x=>x.id===g.id)&&Date.now()-g.approvedAt<600000)
+  ));
   return <Card className="mb-4"><CardHeader><CardTitle>Work Agent – centrale inlogmachtigingen</CardTitle></CardHeader><CardContent className="space-y-3">
     <p className="text-sm text-muted-foreground">Eenmalige accountmachtiging voor dit browserprofiel, maximaal 90 dagen. De server controleert iedere aanvraag; de Password Manager ontvangt alleen versleutelde gegevens. Geen wachtwoordexport. Intrekken kan ook vanaf een andere browser.</p>
     <p className="text-sm">{ready?"Centrale controle beschikbaar":"Centrale controle niet beschikbaar"} · {paired?"Work Agent gekoppeld":"Extensie bijwerken of koppelen"}</p>
-    <label htmlFor="delegation-account" className="text-sm font-medium">Account machtigen</label>
-    <select id="delegation-account" value={selected} onChange={e=>setSelected(e.target.value)} className="w-full rounded-md border bg-background p-2" disabled={!ready||!paired||busy}>
-      <option value="">Kies een account</option>{candidates.map(x=><option key={x.id} value={x.id}>{x.title} – {originOf(x.website_url)}</option>)}
-    </select>
-    <div className="flex flex-wrap gap-2"><Button disabled={!ready||!paired||!selected||busy} onClick={e=>{if(e.nativeEvent.isTrusted)void run(propose);}}>Machtiging aanvragen</Button><Button variant="outline" disabled={!paired||busy} onClick={e=>{if(e.nativeEvent.isTrusted)void run(async()=>{await send({type:"adminOpenDelegations"});});}}>Lokaal beheren</Button><Button variant="ghost" onClick={()=>void refresh()}>Vernieuwen</Button></div>
-    {pending.map(g=><div key={g.id} className="rounded border p-3 space-y-2"><p className="font-medium">{g.title}</p><p className="text-sm break-all">{g.origin} — centrale activering nodig</p><Button disabled={!ready||busy||Date.now()-g.approvedAt>=600000&&!active.some(x=>x.id===g.id)} onClick={e=>{if(e.nativeEvent.isTrusted)void run(()=>activate(g));}}>Centraal activeren</Button></div>)}
+    {bulk ? <div className="space-y-3 rounded border p-3">
+      <h3 className="font-medium">Meerdere accounts in één keer machtigen</h3>
+      <p className="text-sm text-muted-foreground">Selecteer alleen accounts die de Work Agent voor je opdrachten mag gebruiken. Eén account per exacte website; al gemachtigde accounts worden niet vervangen. Nieuwe accounts worden niet automatisch toegevoegd.</p>
+      <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={!ready||!paired||busy||!capacity} onClick={e=>{if(e.nativeEvent.isTrusted)setSelectedIds(selectUnambiguous(available,capacity));}}>Alle eenduidige accounts selecteren</Button><Button variant="ghost" disabled={busy||!chosen.length} onClick={()=>setSelectedIds([])}>Selectie wissen</Button></div>
+      <Input aria-label="Zoek te machtigen accounts" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Zoek op account of website" disabled={busy}/>
+      <div className="max-h-72 overflow-auto divide-y rounded border" aria-label="Beschikbare accounts">
+        {visible.length?visible.map(x=><label key={x.id} className="flex items-start gap-3 p-2 text-sm"><input type="checkbox" className="mt-1" checked={selectedIds.includes(x.id)} disabled={!ready||!paired||busy} onChange={()=>setSelectedIds(ids=>toggleAccount(ids,x,available,capacity))}/><span className="min-w-0 break-all"><strong>{x.title}</strong><br/>{x.origin}{x.username?" · "+x.username:""}{available.filter(a=>a.origin===x.origin).length>1&&<span className="block text-muted-foreground">Meerdere accounts: kies er één.</span>}</span></label>):<p className="p-3 text-sm text-muted-foreground">Geen beschikbare accounts in deze selectie.</p>}
+      </div>
+      <p className="text-sm" role="status">{chosen.length} geselecteerd · {capacity} beschikbare machtigingen in dit profiel</p>
+      <Button disabled={!ready||!paired||busy||!chosen.length||chosen.length>capacity} onClick={e=>{if(e.nativeEvent.isTrusted)void run(proposeGroup);}}>Machtig {chosen.length} geselecteerde accounts</Button>
+    </div>:<p className="text-sm text-muted-foreground">Herlaad Harkas Password Manager 1.5.1 voor groepsmachtigingen. Individuele machtigingen blijven beschikbaar.</p>}
+    <details className="rounded border p-3"><summary className="cursor-pointer text-sm font-medium">Eén account machtigen of een bestaande accountkeuze vervangen</summary><div className="mt-3 space-y-2">
+      <label htmlFor="delegation-account" className="text-sm font-medium">Account machtigen</label>
+      <select id="delegation-account" value={selected} onChange={e=>setSelected(e.target.value)} className="w-full rounded-md border bg-background p-2" disabled={!ready||!paired||busy}>
+        <option value="">Kies een account</option>{candidates.map(x=><option key={x.id} value={x.id}>{x.title} – {originOf(x.website_url)}</option>)}
+      </select>
+      <Button disabled={!ready||!paired||!selected||busy} onClick={e=>{if(e.nativeEvent.isTrusted)void run(propose);}}>Individuele machtiging aanvragen</Button>
+    </div></details>
+    <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={!paired||busy} onClick={e=>{if(e.nativeEvent.isTrusted)void run(async()=>{await send({type:"adminOpenDelegations"});});}}>Lokaal beheren</Button><Button variant="ghost" disabled={busy} onClick={()=>void refresh()}>Vernieuwen</Button></div>
+    {activatable.length>0&&<div className="rounded border p-3 space-y-2"><p className="text-sm">De volgende {activatable.length} accounts zijn al lokaal door jou bevestigd. Centrale activering controleert de identiteit en het account opnieuw.</p><Button disabled={!ready||!paired||busy} onClick={e=>{if(e.nativeEvent.isTrusted)void run(()=>activateMany(activatable));}}>Alle {activatable.length} bevestigde machtigingen centraal activeren</Button></div>}
+    {pending.map(g=><div key={g.id} className="rounded border p-3 space-y-2"><p className="font-medium">{g.title}</p><p className="text-sm break-all">{g.origin} — {activatable.some(x=>x.id===g.id)?"centrale activering nodig":"verlopen, ingetrokken of niet meer beschikbaar; vraag een nieuwe machtiging aan"}</p><Button variant="outline" disabled={!ready||!paired||busy||!activatable.some(x=>x.id===g.id)} onClick={e=>{if(e.nativeEvent.isTrusted)void run(()=>activate(g));}}>Centraal activeren</Button></div>)}
     {(pending.length>0||!ready)&&<div className="space-y-2 rounded border p-3"><p className="text-sm">Bij een verlopen identiteitscontrole moet je je eenmalig opnieuw aanmelden of MFA bevestigen. Een lokale bevestiging is geen centrale machtiging.</p><div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={e=>{if(e.nativeEvent.isTrusted)void run(prepareStepUp);}}>Identiteit herbevestigen</Button><Button variant="outline" disabled={busy} onClick={e=>{if(e.nativeEvent.isTrusted&&window.confirm("Harkas Admin afmelden om opnieuw aan te melden?"))void signOut();}}>Opnieuw aanmelden</Button></div>{factor&&<div className="flex gap-2"><Input type="password" autoComplete="one-time-code" inputMode="numeric" maxLength={6} value={code} onChange={e=>setCode(e.target.value)} aria-label="Authenticatorcode"/><Button disabled={busy||!/^\d{6}$/.test(code)} onClick={e=>{if(e.nativeEvent.isTrusted)void run(verifyStepUp);}}>Verifieer</Button></div>}</div>}
     {message&&<p role="status" className="text-sm">{message}</p>}
     <h3 className="font-medium">Centrale machtigingen</h3>
