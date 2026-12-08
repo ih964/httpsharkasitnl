@@ -16,7 +16,7 @@ const exactOrigin = v => {
   try {
     const u = new URL(v);
     if (u.protocol !== "https:" || u.username || u.password ||
-        u.origin !== v || !u.hostname.includes(".")) return null;
+        u.origin !== v || !u.hostname.includes(".") || u.hostname.includes("*")) return null;
     return u.origin;
   } catch { return null; }
 };
