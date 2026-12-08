@@ -15,6 +15,7 @@ import { Search, Plus, Eye, EyeOff, Copy, Pencil, Trash2, ShieldAlert, Wand2, Ex
 
 
 import { originOf } from "../../../browser-extension/security.js";
+import AdminDelegations from "./AdminDelegations";
 
 // This page is already protected by the passwords module. Share origins only;
 // the extension refuses unsolicited sync until the user has explicitly linked it.
@@ -280,6 +281,7 @@ const AdminPasswords = () => {
 
   return (
     <div className="space-y-6">
+      <AdminDelegations items={items} />
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-3xl font-heading font-bold">Wachtwoorden</h1>

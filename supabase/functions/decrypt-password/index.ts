@@ -47,12 +47,16 @@ Deno.serve(async (req) => {
       return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
-    const { id, expected_origin } = await req.json();
+    const { id, expected_origin, expected_owner_id, expected_revision } = await req.json();
+    const delegated = expected_owner_id !== undefined || expected_revision !== undefined;
+    if (delegated && (!roleRow || expected_owner_id !== userId || typeof expected_revision !== "string" || !expected_revision || expected_revision.length > 128 || typeof expected_origin !== "string")) {
+      return new Response(JSON.stringify({ error: "Delegated account binding mismatch" }), { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
     if (typeof id !== "string") {
       return new Response(JSON.stringify({ error: "Invalid id" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
-    const { data: row, error } = await admin.from("password_vault").select("encrypted_password,website_url,username").eq("id", id).maybeSingle();
+    const { data: row, error } = await admin.from("password_vault").select("encrypted_password,website_url,username,updated_at").eq("id", id).maybeSingle();
     if (error || !row) {
       return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
@@ -70,6 +74,9 @@ Deno.serve(async (req) => {
         return new Response(JSON.stringify({ error: "Origin mismatch" }), { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } });
       }
     }
+    if (delegated && row.updated_at !== expected_revision) {
+      return new Response(JSON.stringify({ error: "Account revision changed" }), { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
     const parts = (row.encrypted_password as string).split(":");
     if (parts.length !== 3 || parts[0] !== "v1") {
       return new Response(JSON.stringify({ error: "Invalid ciphertext" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
@@ -80,7 +87,7 @@ Deno.serve(async (req) => {
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
     const password = new TextDecoder().decode(plain);
 
-    return new Response(JSON.stringify(expected_origin === undefined ? { password } : { password, origin: expected_origin, username: row.username || "" }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    return new Response(JSON.stringify(expected_origin === undefined ? { password } : { password, origin: expected_origin, username: row.username || "", ...(delegated ? { ownerId: userId, revision: row.updated_at } : {}) }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
   } catch (e) {
     console.error("decrypt error", e);
     return new Response(JSON.stringify({ error: (e as Error).message }), { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } });

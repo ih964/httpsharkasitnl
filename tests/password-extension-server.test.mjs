@@ -42,7 +42,7 @@ const source=stripTypeScriptTypes(raw.replace(/^import .*?;\s*/,"const createCli
 await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
 assert.equal(typeof handler,"function");
 function reset(overrides={}){
-  state={admin:true,module:false,row:{encrypted_password:encrypted,website_url:origin+"/login",username},...overrides};vaultReads=0;
+  state={admin:true,module:false,row:{encrypted_password:encrypted,website_url:origin+"/login",username,updated_at:"revision-A"},...overrides};vaultReads=0;
 }
 async function request(body,token="test-token"){
  const response=await handler(new Request("https://supabase.example.test/functions/v1/decrypt-password",{method:"POST",headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})},body:JSON.stringify(body)}));
@@ -89,4 +89,17 @@ test("original Admin password reveal retains its old response shape",async()=>{
 test("deleted entry returns not found",async()=>{
  reset({row:null});
  assert.equal((await request({id,expected_origin:origin})).status,404);
+});
+
+test("delegated path binds authenticated owner and exact current revision",async()=>{
+ reset();
+ const r=await request({id,expected_origin:origin,expected_owner_id:userId,expected_revision:"revision-A"});
+ assert.equal(r.status,200);assert.equal(r.body.ownerId,userId);assert.equal(r.body.revision,"revision-A");
+ assert.equal(r.body.password,password);
+ const wrong=await request({id,expected_origin:origin,expected_owner_id:"wrong",expected_revision:"revision-A"});
+ assert.equal(wrong.status,403);assert.equal("password" in wrong.body,false);
+ const stale=await request({id,expected_origin:origin,expected_owner_id:userId,expected_revision:"revision-old"});
+ assert.equal(stale.status,409);assert.equal("password" in stale.body,false);
+ reset({admin:false,module:true});
+ assert.equal((await request({id,expected_origin:origin,expected_owner_id:userId,expected_revision:"revision-A"})).status,403);
 });

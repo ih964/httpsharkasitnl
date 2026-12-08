@@ -1,15 +1,18 @@
 (() => {
-  if (window.top !== window) return;
-  let host = null, checking = false;
+  if (window.top !== window || globalThis.__harkasRecognitionV13) return;
+  globalThis.__harkasRecognitionV13=true;
+  let host = null, checking = false, verifiedAt=0;
   async function check() {
     if (checking) return;
     const pw = [...document.querySelectorAll('input[type="password"]')].filter(p=>p.getClientRects().length && !p.disabled && !p.readOnly && !p.value && !p.autocomplete.includes("new-password"));
     if (pw.length !== 1 || !pw[0].form) { host?.remove(); host=null; return; }
-    if (host?.isConnected) return;
+    if (host?.isConnected && Date.now()-verifiedAt<10000) return;
     checking=true;
     try {
       const status = await chrome.runtime.sendMessage({type:"recognized"});
-      if (!status?.ok) return;
+      if (!status?.ok) {host?.remove();host=null;return;}
+      verifiedAt=Date.now();
+      if(host?.isConnected)return;
       host=document.createElement("div");
       host.style.cssText="position:fixed;right:20px;bottom:20px;z-index:2147483647";
       const shadow=host.attachShadow({mode:"closed"});
@@ -30,5 +33,6 @@
   let timer;
   const observer=new MutationObserver(()=>{clearTimeout(timer);timer=setTimeout(()=>check().catch(()=>{}),250)});
   observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["type","disabled","hidden","style","class"]});
+  document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"){verifiedAt=0;check().catch(()=>{});}});
   window.addEventListener("pagehide",()=>observer.disconnect(),{once:true});
 })();
