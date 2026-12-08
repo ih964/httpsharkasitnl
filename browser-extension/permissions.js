@@ -13,7 +13,13 @@ async function refresh(){
   $("proposal").hidden=!current;
   $("approve").disabled=true;
   $("ack").checked=false;
-  if(current)$("account").textContent=current.title+" — "+current.origin;
+  const list=$("accountList");list.replaceChildren();
+  if(current){
+    const accounts=current.kind==="group"?current.accounts:[current];
+    $("account").textContent=accounts.length+" account(s) in dit browserprofiel";
+    for(const a of accounts){const item=document.createElement("li");item.textContent=a.title+" — "+a.origin;list.append(item);}
+    $("approve").textContent="Toestaan voor "+accounts.length+" account(s) (90 dagen)";
+  }
   const container=$("grants");container.replaceChildren();
   for(const g of r.grants){
     const row=document.createElement("section"),label=document.createElement("p"),button=document.createElement("button");
@@ -32,7 +38,7 @@ $("ack").addEventListener("change",()=>{$("approve").disabled=!$("ack").checked|
 $("approve").addEventListener("click",async e=>{
   if(!e.isTrusted||!current||!$("ack").checked)return;
   $("approve").disabled=true;
-  try{await call("approveDelegation",{proposalId:current.id});await refresh();report("Machtiging opgeslagen. Activeer deze centraal in Harkas Admin.");}catch(e){report(e);}
+  try{const r=await call(current.kind==="group"?"approveDelegationGroup":"approveDelegation",{proposalId:current.id});await refresh();report(r.count?r.count+" machtigingen opgeslagen. Activeer de groep centraal in Harkas Admin.":"Machtiging opgeslagen. Activeer deze centraal in Harkas Admin.");}catch(e){report(e);}
 });
 $("cancel").addEventListener("click",async e=>{
   if(!e.isTrusted||!current)return;
