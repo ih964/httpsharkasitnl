@@ -35,6 +35,7 @@ const cases=[
  ["no owner step-up",x=>x.ownerGrant.approvalMethod="agent"],
  ["wildcard account",x=>x.ownerGrant.accountId="*"],
  ["wildcard origin",x=>x.ownerGrant.origin="https://*.example.test"],
+ ["consistent wildcard origin",x=>{x.ownerGrant.origin=x.account.origin=x.request.origin="https://*.example.test"}],
  ["wrong port",x=>x.request.origin="https://panel.example.test:9443"],
  ["wrong host",x=>x.request.origin="https://panel.example.test.evil.test:8443"],
  ["http",x=>{x.ownerGrant.origin=x.account.origin=x.request.origin="http://panel.example.test"}],
