@@ -53,5 +53,5 @@ export function putGrant(grants,g,now=Date.now()){
 }
 export function grantMetadata(g){
   return {id:g.id,title:g.title,origin:g.origin,accountId:g.accountId,ownerId:g.ownerId,revision:g.revision,
-    approvedAt:g.approvedAt,expiresAt:g.expiresAt,lastUsedAt:g.lastUsedAt||null};
+    approvedAt:g.approvedAt,expiresAt:g.expiresAt,lastUsedAt:g.lastUsedAt||null,profileId:g.profileId||null,centralRegistered:g.centralRegistered===true};
 }

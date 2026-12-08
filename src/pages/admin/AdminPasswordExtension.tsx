@@ -65,6 +65,7 @@ export default function AdminPasswordExtension() {
     setEntries([]); setLoaded(false);
     if (!request || isLoading || !allowed) return;
     (async () => {
+      if(request.delegation){if(live)setLoaded(true);return;}
       // Only non-secret metadata; never load ciphertext or notes for the extension.
       const all: Entry[] = [];
       for (let offset = 0; offset < 10000; offset += 250) {
@@ -93,7 +94,7 @@ export default function AdminPasswordExtension() {
     if (!request || request.mode !== "fill" || !request.origin || !allowed || busy || !loaded ||
         originOf(entry.website_url) !== request.origin) return;
     const g=request.delegation;
-    if(delegated!==!!g || (g && (!isAdmin || session?.user.id!==g.ownerId || entry.id!==g.accountId || entry.updated_at!==g.revision || g.origin!==request.origin))) {
+    if(delegated||g) {
       setError("Machtiging past niet bij het actieve account. Open de extensie opnieuw.");return;
     }
     setBusy(true); setError("");
@@ -101,31 +102,39 @@ export default function AdminPasswordExtension() {
       // Validate the live extension request before decrypting. The server rechecks the
       // origin against the same vault row as the ciphertext, not a caller-supplied title.
       const active = await send({ type: "hello" });
-      if (active.mode !== "fill" || active.origin !== request.origin ||
-          (g && (active.delegation?.id!==g.id || active.delegation?.accountId!==g.accountId ||
-            active.delegation?.ownerId!==g.ownerId || active.delegation?.revision!==g.revision)))
+      if (active.mode !== "fill" || active.origin !== request.origin || active.delegation)
         throw new Error("Koppeling gewijzigd.");
       const { data, error } = await supabase.functions.invoke("decrypt-password", {
-        body: { id: entry.id, expected_origin: request.origin, ...(g?{expected_owner_id:g.ownerId,expected_revision:g.revision}:{}) },
+        body: { id: entry.id, expected_origin: request.origin },
       });
       if (error || data?.origin !== request.origin || data?.username !== (entry.username || "") ||
           typeof data?.password !== "string" || !data.password) throw new Error("Account gewijzigd of beveiligde koppeling niet beschikbaar.");
-      if(g && (data.ownerId!==g.ownerId || data.revision!==g.revision))throw new Error("Machtiging of account gewijzigd.");
-      await send({ type: "fillResult", origin: request.origin, username: data.username, password: data.password,
-        ...(g?{accountId:g.accountId,ownerId:g.ownerId,revision:g.revision}:{}) });
+      await send({ type: "fillResult", origin: request.origin, username: data.username, password: data.password });
       setDone(true);
     } catch (e: any) { setError(e.message); }
     finally { setBusy(false); }
   }
   useEffect(()=>{
-    if(!request?.delegation || !loaded || isLoading || !allowed || autoStarted.current || done)return;
+    if(!request?.delegation||!loaded||isLoading||autoStarted.current||done)return;
     autoStarted.current=true;
     const g=request.delegation;
-    if(!isAdmin||session?.user.id!==g.ownerId){setError("De gemachtigde Harkas Admin-gebruiker is niet actief.");return;}
-    const entry=entries.find(x=>x.id===g.accountId&&originOf(x.website_url)===g.origin&&x.updated_at===g.revision);
-    if(!entry){setError("Het gemachtigde account is gewijzigd of verwijderd. Vraag een nieuwe machtiging aan.");return;}
-    void fill(entry,true);
-  },[request,loaded,isLoading,allowed,isAdmin,session?.user.id,entries,done]);
+    if(!allowed||!isAdmin||session?.user.id!==g.ownerId){
+      setError("De gemachtigde Harkas Admin-gebruiker is niet actief.");
+      void send({type:"delegatedFailure"}).catch(()=>{});return;
+    }
+    setBusy(true);setError("");
+    void (async()=>{
+      try{
+        const active=await send({type:"hello"});
+        if(active.mode!=="fill"||active.origin!==g.origin||active.delegation?.id!==g.id||!active.proof)throw Error("Centrale koppeling gewijzigd.");
+        const {data,error}=await supabase.functions.invoke("delegated-login",{body:{action:"fill",proof:active.proof}});
+        if(error||!data?.envelope||data.password!==undefined)throw Error("Centrale machtiging geweigerd, verlopen of account gewijzigd.");
+        await send({type:"delegatedSealedResult",envelope:data.envelope});
+        setDone(true);
+      }catch(e){setError(e instanceof Error?e.message:"Centrale inlogaanvraag mislukt.");await send({type:"delegatedFailure"}).catch(()=>{});}
+      finally{setBusy(false);}
+    })();
+  },[request,loaded,isLoading,allowed,isAdmin,session?.user.id,done]);
   async function saveAccount() {
     if(!request || request.mode!=="save" || !request.origin || !allowed || !loaded || busy || writing.current) return;
     const title=saveTitle.trim(), username=saveUsername.trim(), password=savePassword;

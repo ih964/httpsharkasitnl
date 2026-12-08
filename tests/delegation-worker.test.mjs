@@ -1,6 +1,15 @@
 // Real candidate service worker; all accounts, permissions, tabs and secrets below are synthetic.
 import assert from "node:assert/strict";
 import { GRANTS_KEY, PROPOSALS_KEY } from "../browser-extension/delegation-store.js";
+import { validProof,verifyProof,sealCredentials } from "../browser-extension/central-protocol.mjs";
+// Disposable IndexedDB stub for non-extractable CryptoKey structured cloning.
+let profileValue;
+globalThis.indexedDB={open(){const req={};queueMicrotask(()=>{
+ const db={createObjectStore(){},close(){},transaction(){const tx={objectStore(){return {get(){const q={};queueMicrotask(()=>{q.result=structuredClone(profileValue);q.onsuccess?.()});return q},add(value){profileValue=structuredClone(value);queueMicrotask(()=>tx.oncomplete?.())}}}};return tx}};
+ req.result=db;req.onsuccess?.();
+});return req}};
+let registeredProof;
+
 const id="gfklpaehpogdijpdbgfpbgeoaghkbdki",agent="a".repeat(32),other="b".repeat(32);
 const owner="10000000-0000-4000-8000-000000000001",accountId="20000000-0000-4000-8000-000000000002";
 const origin="https://panel.example.test:8443",login=origin+"/login",revision="2026-12-01T10:00:00+00:00";
@@ -28,8 +37,14 @@ const vault={url:"https://www.harkasit.nl/admin/wachtwoorden",origin:"https://ww
 const request={type:"harkasAgentRequestFill",tabId:10,expectedUrl:login};
 const status=q=>send(external,{type:"harkasAgentFillStatus",tabId:10,expectedUrl:login,requestId:q.requestId},companion);
 const bridge=q=>({tab:{id:session.data["request:"+q.requestId].bridgeTab},frameId:0,origin:"https://www.harkasit.nl",url:"https://www.harkasit.nl/admin/password-extension"});
-const reply=q=>({type:"fillResult",nonce:q.requestId,origin,username:"fixture",password:"synthetic-not-real",accountId,ownerId:owner,revision});
-const manage={id,url:"chrome-extension://"+id+"/permissions.html",tab:{id:990,incognito:false}};
+const plain=q=>({type:"fillResult",nonce:q.requestId,origin,username:"fixture",password:"synthetic-not-real",accountId,ownerId:owner,revision});
+async function reply(q,patch={}){
+ const b=bridge(q),hello=await send(external,{type:"hello",nonce:q.requestId},b);
+ assert.equal(hello.ok,true);const p=hello.proof;assert.ok(validProof(p));assert.ok(await verifyProof(p,registeredProof.signKey));
+ const envelope=await sealCredentials(p,registeredProof.encryptKey,{grantId:p.grantId,nonce:p.nonce,accountId,ownerId:owner,origin,revision,username:"fixture",password:"synthetic-not-real",...patch});
+ return {type:"delegatedSealedResult",nonce:q.requestId,envelope};
+}
+const manage={id,url:"chrome-extension://"+id+"/permissions.html",tab:{id:990,incognito:false},frameId:0};
 async function propose(){
   const p=await send(external,{type:"adminProposeDelegation",account},vault);
   assert.deepEqual(p,{ok:true,approvalRequired:true});
@@ -37,9 +52,16 @@ async function propose(){
   const ui={id,url:"chrome-extension://"+id+"/permissions.html#proposal="+proposal.id,tab:{id:proposal.tabId,incognito:false},frameId:0};
   return {proposal,ui};
 }
+async function activate(){
+ const g=local.data[GRANTS_KEY][0];assert.equal(g.centralRegistered,false);
+ const r=await send(external,{type:"adminRegistrationProof",grantId:g.id,ownerId:owner},vault);assert.ok(r.ok);registeredProof=r.proof;
+ assert.ok(validProof(registeredProof));assert.ok(await verifyProof(registeredProof,registeredProof.signKey));
+ assert.equal((await send(external,{type:"adminMarkRegistered",grantId:g.id,ownerId:owner,profileId:g.profileId},vault)).ok,true);
+}
 async function allow(){
   const {proposal,ui}=await propose();
   assert.equal((await send(internal,{type:"approveDelegation",proposalId:proposal.id},ui)).ok,true);
+  await activate();
   return local.data[GRANTS_KEY][0];
 }
 assert.equal((await send(external,{type:"adminProposeDelegation",account},companion)).ok,false);
@@ -54,6 +76,9 @@ assert.equal((await send(external,{type:"approveDelegation",proposalId:proposal.
 assert.equal((await send(internal,{type:"approveDelegation",proposalId:proposal.id},manage)).ok,false,"wrong tab");
 assert.equal((await send(internal,{type:"approveDelegation",proposalId:proposal.id},ui)).ok,true);
 assert.equal(local.data[GRANTS_KEY].length,1);
+assert.equal(local.data[GRANTS_KEY][0].centralRegistered,false);
+let beforeCentral=await send(external,request,companion);assert.equal(beforeCentral.approvalRequired,true);await send(external,{type:"cancel",nonce:beforeCentral.requestId},bridge(beforeCentral));
+await activate();
 assert.equal(JSON.stringify(local.data[GRANTS_KEY]).includes("synthetic-not-real"),false);
 assert.equal((await send(internal,{type:"approveDelegation",proposalId:proposal.id},ui)).ok,false,"proposal replay");
 const listed=await send(external,{type:"adminDelegationList",ownerId:owner},vault);
@@ -69,28 +94,29 @@ let b=bridge(q);
 const hello=await send(external,{type:"hello",nonce:q.requestId},b);
 assert.equal(hello.delegation.accountId,accountId);
 assert.equal(hello.delegation.revision,revision);
-assert.equal((await send(external,{...reply(q),ownerId:"wrong"},b)).ok,false);
-assert.equal((await send(external,{...reply(q),revision:"changed"},b)).ok,false);
-assert.equal((await send(external,{...reply(q),accountId:"wrong"},b)).ok,false);
-assert.equal((await send(external,reply(q),companion)).ok,false);
+assert.equal((await send(external,plain(q),b)).ok,false,"legacy plaintext prohibited");
+const sealed=await reply(q);
+assert.equal((await send(external,sealed,companion)).ok,false);
 assert.equal(fills,0);
-assert.equal((await send(external,reply(q),b)).ok,true);
+assert.equal((await send(external,sealed,b)).ok,true);
 assert.equal(fills,1);
 assert.equal((await status(q)).state,"filled");
 assert.equal(JSON.stringify(await status(q)).includes("synthetic-not-real"),false);
-assert.equal((await send(external,reply(q),b)).ok,false,"nonce replay");
+assert.equal((await send(external,sealed,b)).ok,false,"nonce replay");
 assert.equal((await send(external,{type:"harkasAgentFillStatus",tabId:10,expectedUrl:login+"/changed",requestId:q.requestId},companion)).ok,false);
 assert.equal((await send(external,{type:"harkasAgentFillStatus",tabId:10,expectedUrl:login,requestId:q.requestId},{id:other})).ok,false);
 q=await send(external,request,companion);b=bridge(q);
+const revokedEnvelope=await reply(q);
 assert.equal((await send(internal,{type:"revokeDelegation",grantId:local.data[GRANTS_KEY][0].id},manage)).ok,true);
 assert.equal((await status(q)).state,"revoked");
-assert.equal((await send(external,reply(q),b)).ok,false);
+assert.equal((await send(external,revokedEnvelope,b)).ok,false);
 assert.equal(fills,1);
 q=await send(external,request,companion);assert.equal(q.approvalRequired,true);await send(external,{type:"cancel",nonce:q.requestId},bridge(q));
 await allow();
 q=await send(external,request,companion);b=bridge(q);
+const deniedEnvelope=await reply(q);
 permission=false;
-assert.equal((await send(external,reply(q),b)).ok,false,"permission removed");
+assert.equal((await send(external,deniedEnvelope,b)).ok,false,"permission removed");
 assert.equal(fills,1);permission=true;await send(external,{type:"cancel",nonce:q.requestId},b);
 assert.equal((await send(internal,{type:"revokeAllDelegations"},manage)).ok,true);
 assert.equal(local.data[GRANTS_KEY].length,0);

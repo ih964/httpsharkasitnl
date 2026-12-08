@@ -91,15 +91,9 @@ test("deleted entry returns not found",async()=>{
  assert.equal((await request({id,expected_origin:origin})).status,404);
 });
 
-test("delegated path binds authenticated owner and exact current revision",async()=>{
+test("automatic requests cannot use the legacy plaintext endpoint",async()=>{
  reset();
- const r=await request({id,expected_origin:origin,expected_owner_id:userId,expected_revision:"revision-A"});
- assert.equal(r.status,200);assert.equal(r.body.ownerId,userId);assert.equal(r.body.revision,"revision-A");
- assert.equal(r.body.password,password);
- const wrong=await request({id,expected_origin:origin,expected_owner_id:"wrong",expected_revision:"revision-A"});
- assert.equal(wrong.status,403);assert.equal("password" in wrong.body,false);
- const stale=await request({id,expected_origin:origin,expected_owner_id:userId,expected_revision:"revision-old"});
- assert.equal(stale.status,409);assert.equal("password" in stale.body,false);
- reset({admin:false,module:true});
- assert.equal((await request({id,expected_origin:origin,expected_owner_id:userId,expected_revision:"revision-A"})).status,403);
+ for(const body of [{id,expected_origin:origin,expected_owner_id:userId,expected_revision:"revision-A"},{id,expected_origin:origin,expected_revision:"revision-A"}]){
+  const r=await request(body);assert.equal(r.status,403);assert.equal("password" in r.body,false);
+ }
 });

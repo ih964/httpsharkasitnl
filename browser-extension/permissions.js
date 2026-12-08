@@ -17,11 +17,11 @@ async function refresh(){
   const container=$("grants");container.replaceChildren();
   for(const g of r.grants){
     const row=document.createElement("section"),label=document.createElement("p"),button=document.createElement("button");
-    label.textContent=g.title+" — "+g.origin+" — geldig tot "+new Date(g.expiresAt).toLocaleDateString("nl-NL");
+    label.textContent=g.title+" — "+g.origin+" — "+(g.centralRegistered?"geldig tot "+new Date(g.expiresAt).toLocaleDateString("nl-NL"):"wacht op centrale activering in Harkas Admin");
     button.textContent="Intrekken";button.className="secondary";
     button.addEventListener("click",async event=>{
       if(!event.isTrusted)return;
-      try{await call("revokeDelegation",{grantId:g.id});await refresh();report("Machtiging ingetrokken.");}catch(e){report(e);}
+      try{await call("revokeDelegation",{grantId:g.id});await refresh();report("Lokale machtiging ingetrokken. Trek zo nodig ook de centrale machtiging in via Harkas Admin.");}catch(e){report(e);}
     });
     row.append(label,button);container.append(row);
   }
@@ -32,7 +32,7 @@ $("ack").addEventListener("change",()=>{$("approve").disabled=!$("ack").checked|
 $("approve").addEventListener("click",async e=>{
   if(!e.isTrusted||!current||!$("ack").checked)return;
   $("approve").disabled=true;
-  try{await call("approveDelegation",{proposalId:current.id});await refresh();report("Machtiging opgeslagen.");}catch(e){report(e);}
+  try{await call("approveDelegation",{proposalId:current.id});await refresh();report("Machtiging opgeslagen. Activeer deze centraal in Harkas Admin.");}catch(e){report(e);}
 });
 $("cancel").addEventListener("click",async e=>{
   if(!e.isTrusted||!current)return;
@@ -40,6 +40,6 @@ $("cancel").addEventListener("click",async e=>{
 });
 $("revokeAll").addEventListener("click",async e=>{
   if(!e.isTrusted||!confirm("Alle machtigingen voor deze browser intrekken?"))return;
-  try{await call("revokeAllDelegations");await refresh();report("Alle machtigingen ingetrokken.");}catch(e){report(e);}
+  try{await call("revokeAllDelegations");await refresh();report("Alle lokale machtigingen ingetrokken. Centrale intrekking is beschikbaar in Harkas Admin.");}catch(e){report(e);}
 });
 refresh().catch(report);
