@@ -38,7 +38,7 @@ $("ack").addEventListener("change",()=>{$("approve").disabled=!$("ack").checked|
 $("approve").addEventListener("click",async e=>{
   if(!e.isTrusted||!current||!$("ack").checked)return;
   $("approve").disabled=true;
-  try{const r=await call(current.kind==="group"?"approveDelegationGroup":"approveDelegation",{proposalId:current.id});await refresh();report(r.count?r.count+" machtigingen opgeslagen. Activeer de groep centraal in Harkas Admin.":"Machtiging opgeslagen. Activeer deze centraal in Harkas Admin.");}catch(e){report(e);}
+  try{const automatic=current.autoActivate===true;const r=await call(current.kind==="group"?"approveDelegationGroup":"approveDelegation",{proposalId:current.id});await refresh();report(automatic?"Machtiging bevestigd. Harkas Admin probeert deze automatisch centraal te activeren. Ga terug naar Harkas Admin voor de bevestigde status.":r.count?r.count+" machtigingen opgeslagen. Activeer de groep centraal in Harkas Admin.":"Machtiging opgeslagen. Activeer deze centraal in Harkas Admin.");}catch(e){report(e);}
 });
 $("cancel").addEventListener("click",async e=>{
   if(!e.isTrusted||!current)return;
