@@ -24,5 +24,6 @@ export function canFill(request, response) {
 }
 export function hostPattern(origin) {
   const u = new URL(origin);
-  return u.protocol === "https:" && !u.port ? u.origin + "/*" : null;
+  // Match patterns do not carry a port. All authorization checks still compare the exact HTTPS origin.
+  return u.protocol === "https:" ? "https://" + u.hostname + "/*" : null;
 }

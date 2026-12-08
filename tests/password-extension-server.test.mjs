@@ -42,7 +42,7 @@ const source=stripTypeScriptTypes(raw.replace(/^import .*?;\s*/,"const createCli
 await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
 assert.equal(typeof handler,"function");
 function reset(overrides={}){
-  state={admin:true,module:false,row:{encrypted_password:encrypted,website_url:origin+"/login",username},...overrides};vaultReads=0;
+  state={admin:true,module:false,row:{encrypted_password:encrypted,website_url:origin+"/login",username,updated_at:"revision-A"},...overrides};vaultReads=0;
 }
 async function request(body,token="test-token"){
  const response=await handler(new Request("https://supabase.example.test/functions/v1/decrypt-password",{method:"POST",headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})},body:JSON.stringify(body)}));
@@ -89,4 +89,11 @@ test("original Admin password reveal retains its old response shape",async()=>{
 test("deleted entry returns not found",async()=>{
  reset({row:null});
  assert.equal((await request({id,expected_origin:origin})).status,404);
+});
+
+test("automatic requests cannot use the legacy plaintext endpoint",async()=>{
+ reset();
+ for(const body of [{id,expected_origin:origin,expected_owner_id:userId,expected_revision:"revision-A"},{id,expected_origin:origin,expected_revision:"revision-A"}]){
+  const r=await request(body);assert.equal(r.status,403);assert.equal("password" in r.body,false);
+ }
 });

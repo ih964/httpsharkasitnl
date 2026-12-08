@@ -15,7 +15,7 @@ test("exact HTTPS origin only",()=>{
   assert.equal(originOf("javascript:alert(1)"),null);
   assert.equal(originOf(null),null);
   assert.equal(hostPattern(example),"https://example.com/*");
-  assert.equal(hostPattern("https://example.com:8443"),null);
+  assert.equal(hostPattern("https://example.com:8443"),"https://example.com/*");
 });
 test("sender bound to exact first-party top frame, tab and lifetime",()=>{
  const req={bridgeTab:42,expires:1000};

@@ -47,12 +47,15 @@ Deno.serve(async (req) => {
       return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
-    const { id, expected_origin } = await req.json();
+    const { id, expected_origin, expected_owner_id, expected_revision } = await req.json();
+    if (expected_owner_id !== undefined || expected_revision !== undefined) {
+      return new Response(JSON.stringify({ error: "Use the sealed delegated-login endpoint" }), { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
     if (typeof id !== "string") {
       return new Response(JSON.stringify({ error: "Invalid id" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
-    const { data: row, error } = await admin.from("password_vault").select("encrypted_password,website_url,username").eq("id", id).maybeSingle();
+    const { data: row, error } = await admin.from("password_vault").select("encrypted_password,website_url,username,updated_at").eq("id", id).maybeSingle();
     if (error || !row) {
       return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }

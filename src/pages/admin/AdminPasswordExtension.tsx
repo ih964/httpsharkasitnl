@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ShieldCheck } from "lucide-react";
 
-type RequestInfo = { mode: "fill" | "sync" | "save"; origin: string | null; compact?: boolean };
+type Delegation = {id:string;accountId:string;ownerId:string;origin:string;revision:string};
+type RequestInfo = { mode: "fill" | "sync" | "save"; origin: string | null; compact?: boolean; delegation?: Delegation | null };
 type Entry = { id: string; title: string; website_url: string | null; username: string | null; updated_at?: string };
 
 function send(message: Record<string, unknown>): Promise<any> {
@@ -31,7 +32,7 @@ function send(message: Record<string, unknown>): Promise<any> {
 }
 
 export default function AdminPasswordExtension() {
-  const { session, isLoading, canAccess } = useAuth();
+  const { session, isLoading, canAccess, isAdmin } = useAuth();
   const [request, setRequest] = useState<RequestInfo | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -45,6 +46,7 @@ export default function AdminPasswordExtension() {
   const [showPassword, setShowPassword] = useState(false);
   const [saveNotice, setSaveNotice] = useState("");
   const writing = useRef(false);
+  const autoStarted = useRef(false);
   const allowed = !!session && canAccess("passwords");
 
   useEffect(() => {
@@ -52,7 +54,7 @@ export default function AdminPasswordExtension() {
     send({ type: "hello" }).then(r => {
       if (!live) return;
       if (r.mode !== "sync" && (!["fill","save"].includes(r.mode) || originOf(r.origin) !== r.origin)) throw new Error("Ongeldige koppeling.");
-      setRequest({ mode: r.mode, origin: r.origin, compact: !!r.compact });
+      setRequest({ mode: r.mode, origin: r.origin, compact: !!r.compact, delegation: r.delegation || null });
       if(r.mode === "save") setSaveTitle(new URL(r.origin).hostname);
     }).catch(e => { if (live) setError(e.message); });
     return () => { live = false; };
@@ -63,11 +65,12 @@ export default function AdminPasswordExtension() {
     setEntries([]); setLoaded(false);
     if (!request || isLoading || !allowed) return;
     (async () => {
+      if(request.delegation){if(live)setLoaded(true);return;}
       // Only non-secret metadata; never load ciphertext or notes for the extension.
       const all: Entry[] = [];
       for (let offset = 0; offset < 10000; offset += 250) {
         const { data, error } = await supabase.from("password_vault")
-          .select(request.mode === "save" ? "id,title,website_url,username,updated_at" : "id,title,website_url,username").order("id").range(offset, offset + 249);
+          .select("id,title,website_url,username,updated_at").order("id").range(offset, offset + 249);
         if (error) throw new Error("Wachtwoordkluis laden mislukt.");
         all.push(...(data || []));
         if (!data || data.length < 250) break;
@@ -87,15 +90,20 @@ export default function AdminPasswordExtension() {
     try { await send({ type: "syncResult", origins }); setDone(true); }
     catch (e: any) { setError(e.message); } finally { setBusy(false); }
   }
-  async function fill(entry: Entry) {
+  async function fill(entry: Entry, delegated=false) {
     if (!request || request.mode !== "fill" || !request.origin || !allowed || busy || !loaded ||
         originOf(entry.website_url) !== request.origin) return;
+    const g=request.delegation;
+    if(delegated||g) {
+      setError("Machtiging past niet bij het actieve account. Open de extensie opnieuw.");return;
+    }
     setBusy(true); setError("");
     try {
       // Validate the live extension request before decrypting. The server rechecks the
       // origin against the same vault row as the ciphertext, not a caller-supplied title.
       const active = await send({ type: "hello" });
-      if (active.mode !== "fill" || active.origin !== request.origin) throw new Error("Koppeling gewijzigd.");
+      if (active.mode !== "fill" || active.origin !== request.origin || active.delegation)
+        throw new Error("Koppeling gewijzigd.");
       const { data, error } = await supabase.functions.invoke("decrypt-password", {
         body: { id: entry.id, expected_origin: request.origin },
       });
@@ -106,6 +114,27 @@ export default function AdminPasswordExtension() {
     } catch (e: any) { setError(e.message); }
     finally { setBusy(false); }
   }
+  useEffect(()=>{
+    if(!request?.delegation||!loaded||isLoading||autoStarted.current||done)return;
+    autoStarted.current=true;
+    const g=request.delegation;
+    if(!allowed||!isAdmin||session?.user.id!==g.ownerId){
+      setError("De gemachtigde Harkas Admin-gebruiker is niet actief.");
+      void send({type:"delegatedFailure"}).catch(()=>{});return;
+    }
+    setBusy(true);setError("");
+    void (async()=>{
+      try{
+        const active=await send({type:"hello"});
+        if(active.mode!=="fill"||active.origin!==g.origin||active.delegation?.id!==g.id||!active.proof)throw Error("Centrale koppeling gewijzigd.");
+        const {data,error}=await supabase.functions.invoke("delegated-login",{body:{action:"fill",proof:active.proof}});
+        if(error||!data?.envelope||data.password!==undefined)throw Error("Centrale machtiging geweigerd, verlopen of account gewijzigd.");
+        await send({type:"delegatedSealedResult",envelope:data.envelope});
+        setDone(true);
+      }catch(e){setError(e instanceof Error?e.message:"Centrale inlogaanvraag mislukt.");await send({type:"delegatedFailure"}).catch(()=>{});}
+      finally{setBusy(false);}
+    })();
+  },[request,loaded,isLoading,allowed,isAdmin,session?.user.id,done]);
   async function saveAccount() {
     if(!request || request.mode!=="save" || !request.origin || !allowed || !loaded || busy || writing.current) return;
     const title=saveTitle.trim(), username=saveUsername.trim(), password=savePassword;
@@ -188,7 +217,7 @@ export default function AdminPasswordExtension() {
            <Button className="w-full" disabled={busy || !savePassword} onClick={saveAccount}>{saveChoice==="new"?"Nieuw account opslaan":"Bevestig wachtwoordwijziging"}</Button>
          </div> :
          <><p>Gegevens invullen op:</p><p className="font-mono break-all font-semibold">{request.origin}</p>
-         {entries.length === 0 ? <p>Geen exact gekoppeld account gevonden.</p> : entries.map(entry => <div key={entry.id} className="border rounded-lg p-3 space-y-2">
+         {request.delegation ? <p role="status">Vooraf gemachtigd account: veilige invulaanvraag verwerken. Er wordt geen ander account gekozen.</p> : entries.length === 0 ? <p>Geen exact gekoppeld account gevonden.</p> : entries.map(entry => <div key={entry.id} className="border rounded-lg p-3 space-y-2">
            <p className="font-semibold break-words">{entry.title}</p><p className="text-sm break-all text-muted-foreground">{entry.username || "Geen gebruikersnaam"}</p>
            <Button className="w-full" disabled={busy} onClick={() => fill(entry)}>Gegevens invullen</Button>
          </div>)}</>}
