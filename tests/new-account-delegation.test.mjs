@@ -8,11 +8,11 @@ const account=accountForEnrollment(row,ownerId);
 const local={id:grantId,ownerId,accountId,profileId,origin,revision,approvedAt:now,expiresAt:now+3600000,centralRegistered:false};
 const db={id:grantId,owner_id:ownerId,account_id:accountId,profile_id:profileId,origin,revision,expires_at_ms:now+3600000,revoked_at:null};
 const proof={op:"register",grantId,ownerId,accountId,profileId,origin,revision};
-function fixture({grants=[],server=[],currentOwner=ownerId,paired=true,bulk=true,proofOverride={},registerError=null}={}){
+function fixture({grants=[],server=[],currentOwner=ownerId,paired=true,bulk=true,multi=false,proofOverride={},registerError=null}={}){
  const state={grants,server,owner:currentOwner,actions:[],proof:{...proof,...proofOverride}};
  const send=async message=>{
   state.actions.push(["extension",message.type]);
-  if(message.type==="adminDelegationList")return {ok:true,paired,bulkDelegations:bulk,grants:state.grants};
+  if(message.type==="adminDelegationList")return {ok:true,paired,bulkDelegations:bulk,multiAccountDelegations:multi,grants:state.grants};
   if(message.type==="adminSync"){assert.ok(message.origins.includes(origin));return {ok:true}}
   if(message.type==="adminProposeDelegationGroup"){assert.deepEqual(message.accounts,[account]);assert.equal(message.autoActivate,true);return {ok:true,approvalRequired:true}}
   if(message.type==="adminRegistrationProof"){assert.equal(message.grantId,grantId);return {ok:true,proof:state.proof}}
@@ -22,9 +22,9 @@ function fixture({grants=[],server=[],currentOwner=ownerId,paired=true,bulk=true
  const central=async message=>{
   state.actions.push(["server",message.action]);
   if(message.action==="list")return {grants:state.server.slice()};
-  if(message.action==="register"){
+  if(message.action==="register"||message.action==="register_account"){
    if(registerError)throw registerError;
-   assert.deepEqual(message.proof,proof);state.server=[...state.server,db];
+   assert.deepEqual(message.proof,state.proof);state.server=[...state.server,db];
    return {ok:true,grantId,profileId};
   }
   throw Error("Unexpected central action");
@@ -93,4 +93,17 @@ test("failed read-back cannot mark local registration active",async()=>{
  const central=options.central;
  await assert.rejects(activateNewAccount({...options,central:async m=>{const r=await central(m);if(m.action==="register")state.server=[];return r}}));
  assert.ok(!state.actions.some(x=>x[1]==="adminMarkRegistered"));
+});
+
+test("new account can request distinct same-origin grant only with multi-account capability",async()=>{
+ const {options,state}=fixture({multi:true,grants:[{...local,accountId:crypto.randomUUID()}]});
+ await prepareNewAccount(options);
+ assert.ok(state.actions.some(x=>x[1]==="adminProposeDelegationGroup"));
+ const {options:blocked}=fixture({multi:true,grants:[local]});
+ await assert.rejects(prepareNewAccount(blocked));
+});
+test("new signed account-level registration uses matching operation",async()=>{
+ const {options,state}=fixture({grants:[local],multi:true,proofOverride:{op:"register_account"}});
+ assert.equal((await activateNewAccount(options)).state,"active");
+ assert.ok(state.actions.some(x=>x[1]==="register_account"));
 });

@@ -1,0 +1,11 @@
+# Multi-account owner-approved delegation
+
+The explicit select-all operation includes distinct accounts with the same exact HTTPS origin, within the existing maximum of 200 local grants per browser profile. It also permits explicit renewal of expired, locally confirmed but unregistered approvals. The trusted Password Manager screen lists the exact accounts and requires the owner to confirm them. The agent cannot approve, create or select its own grants. No wildcard, implicit future access, new host permissions or MFA bypass.
+
+Password Manager 1.6.0 signs a new registration operation, register_account, which is cryptographically distinct from the legacy registration operation. The additive service-role-only RPC renews only that account, preserving other grants at the same origin. The older operation and fill endpoint are unchanged. The UI enables the new group selection only if the browser extension and backend report multi-account capability. Each central activation is checked by exact grant ID before the local marker is set. The existing 90-day expiration and fresh owner authentication are unchanged.
+
+If more than one local grant matches the exact origin, including locally pending grants, automatic fill is refused. A previously ambiguous grant remains manual-choice-only even after another account is revoked; no silent switching. The normal trusted owner-confirmation path is available. If the owner explicitly renews the only remaining account, automatic fill can be restored. An added ambiguity also invalidates a previously bound automatic request. Do not downgrade an active multi-account profile to older extension code; revoke or re-confirm the relevant grants first.
+
+Verified on DESKTOP-QT8OP5P: 48 regression tests; an isolated network-disabled PostgreSQL 17 synthetic fixture checked independent same-origin registration, exact renewal, RPC access restrictions, replay and selective revocation; isolated Opera browser group test passed. No actual accounts or passwords were used. Chrome and Edge browser validation and production rollout must be verified separately.
+
+Deployment order: additive SQL migration, compatible edge function, frontend release, then reviewed extension update/reload. The legacy registration endpoint remains available for older browsers. No grants are created by deploying the code.

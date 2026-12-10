@@ -37,21 +37,28 @@ export function activeGrant(g,agentId,now=Date.now()){
 export function selectGrant(grants,origin,agentId,now=Date.now()){
   if(!Array.isArray(grants)||originOf(origin)!==origin)return null;
   const matches=grants.filter(g=>g.origin===origin&&activeGrant(g,agentId,now));
-  return matches.length===1?matches[0]:null;
+  return matches.length===1&&!matches[0].requiresAccountChoice?matches[0]:null;
 }
 export function matchesGrant(grants,bound,agentId,now=Date.now()){
   if(!bound||!Array.isArray(grants))return false;
   const g=selectGrant(grants,bound.origin,agentId,now);
   return !!g&&["id","accountId","ownerId","origin","revision","agentId","approvedAt","expiresAt"].every(k=>g[k]===bound[k]);
 }
+// Remember ambiguity on every affected grant. Removing one account must not
+// silently select another account on a formerly ambiguous website.
+export function markAmbiguousGrants(grants){
+  const counts=new Map();
+  for(const g of grants)counts.set(g.origin,(counts.get(g.origin)||0)+1);
+  return grants.map(g=>counts.get(g.origin)>1?{...g,requiresAccountChoice:true}:g);
+}
 export function putGrant(grants,g,now=Date.now()){
   const active=(Array.isArray(grants)?grants:[]).filter(x=>activeGrant(x,x.agentId,now));
-  // One explicit default account per exact HTTPS origin in this profile.
-  const next=active.filter(x=>x.origin!==g.origin);
+  // Replace only the explicitly re-approved account, not other accounts at the origin.
+  const next=active.filter(x=>x.accountId!==g.accountId||x.ownerId!==g.ownerId);
   if(next.length>=MAX_GRANTS)throw Error("Te veel machtigingen.");
-  return [...next,g];
+  return markAmbiguousGrants([...next,g]);
 }
 export function grantMetadata(g){
   return {id:g.id,title:g.title,origin:g.origin,accountId:g.accountId,ownerId:g.ownerId,revision:g.revision,
-    approvedAt:g.approvedAt,expiresAt:g.expiresAt,lastUsedAt:g.lastUsedAt||null,profileId:g.profileId||null,centralRegistered:g.centralRegistered===true};
+    approvedAt:g.approvedAt,expiresAt:g.expiresAt,lastUsedAt:g.lastUsedAt||null,profileId:g.profileId||null,centralRegistered:g.centralRegistered===true,requiresAccountChoice:g.requiresAccountChoice===true};
 }

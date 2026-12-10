@@ -23,13 +23,14 @@ export function vaultOrigin(s){
 }
 const time=x=>Number.isSafeInteger(x)&&x>0;
 const bounded=(x,n)=>txt(x,n)&&/^[A-Za-z0-9+/]+={0,2}$/.test(x);
+export const isRegistration=op=>op==="register"||op==="register_account";
 export function validProof(p,now=Date.now()){
-  if(!p||!["register","fill"].includes(p.op)||!time(now)||![p.grantId,p.ownerId,p.accountId,p.profileId,p.nonce].every(uuid)||
+  if(!p||!["register","register_account","fill"].includes(p.op)||!time(now)||![p.grantId,p.ownerId,p.accountId,p.profileId,p.nonce].every(uuid)||
     typeof p.agentId!=="string"||!/^[a-p]{32}$/.test(p.agentId)||!exactOrigin(p.origin)||!txt(p.revision,128)||
     !time(p.approvedAt)||!time(p.expiresAt)||!time(p.issuedAt)||p.approvedAt>p.issuedAt||
     p.expiresAt-p.approvedAt>MAX_GRANT_MS||p.expiresAt<=now||p.issuedAt>now+5000||now-p.issuedAt>=TTL||
     !bounded(p.signature,128)||p.signature.length!==88)return false;
-  if(p.op==="register")return now-p.approvedAt<ENROLL_MS&&p.nonce===p.grantId&&bounded(p.signKey,512)&&bounded(p.encryptKey,1024)&&p.documentId===""&&p.targetUrl==="";
+  if(isRegistration(p.op))return now-p.approvedAt<ENROLL_MS&&p.nonce===p.grantId&&bounded(p.signKey,512)&&bounded(p.encryptKey,1024)&&p.documentId===""&&p.targetUrl==="";
   try{const u=new URL(p.targetUrl);return txt(p.documentId,256)&&txt(p.targetUrl,2048)&&u.origin===p.origin&&!u.username&&!u.password&&p.signKey===""&&p.encryptKey==="";}
   catch{return false}
 }

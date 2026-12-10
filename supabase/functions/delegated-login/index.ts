@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
-import { exactOrigin, vaultOrigin, validProof, verifyProof, sameGrant, recentOwnerAuth, sealCredentials, unb64, uuid } from "./central-protocol.mjs";
+import { exactOrigin, vaultOrigin, validProof, verifyProof, sameGrant, recentOwnerAuth, sealCredentials, unb64, uuid, isRegistration } from "./central-protocol.mjs";
 const ADMIN="https://www.harkasit.nl";
 const headers={"Access-Control-Allow-Origin":ADMIN,"Access-Control-Allow-Headers":"authorization, x-client-info, apikey, content-type","Access-Control-Allow-Methods":"POST, OPTIONS","Content-Type":"application/json","Cache-Control":"no-store","Vary":"Origin"};
 const res=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers});
@@ -34,9 +34,16 @@ Deno.serve(async(req:Request)=>{
     const raw=await req.text();if(raw.length>16000)return error(413,"request_too_large");
     const body=JSON.parse(raw);
     if(body.action==="list"){
-      const result=await admin.from("harkas_login_delegations").select(publicColumns).eq("owner_id",owner).order("created_at",{ascending:false}).limit(200);
+      const result=await admin.from("harkas_login_delegations").select(publicColumns).eq("owner_id",owner).order("created_at",{ascending:false}).limit(1000);
       if(result.error)return error(503,"unavailable");
-      return res({grants:result.data||[]});
+      return res({grants:result.data||[],multiAccountDelegations:true});
+    }
+    // Exact read-back does not rely on the bounded account list.
+    if(body.action==="status"){
+      if(!uuid(body.grantId))return error(400,"invalid_grant");
+      const result=await admin.from("harkas_login_delegations").select(publicColumns).eq("owner_id",owner).eq("id",body.grantId).maybeSingle();
+      if(result.error)return error(503,"unavailable");
+      return res({grant:result.data||null});
     }
     if(body.action==="revoke"){
       if(!uuid(body.grantId))return error(400,"invalid_grant");
@@ -47,14 +54,14 @@ Deno.serve(async(req:Request)=>{
     }
     const p=body.proof;
     if(!validProof(p)||p.ownerId!==owner||body.action!==p.op)return error(403,"invalid_proof");
-    if(p.op==="register"){
+    if(isRegistration(p.op)){
       if(!recentOwnerAuth(claims,check.data.hasMfa===true))return error(403,"fresh_owner_auth_required");
       if(!await verifyProof(p,p.signKey))return error(403,"invalid_signature");
       const enc=await crypto.subtle.importKey("spki",unb64(p.encryptKey,512),{name:"RSA-OAEP",hash:"SHA-256"},false,["encrypt"]);
       if((enc.algorithm as RsaHashedKeyAlgorithm).modulusLength!==2048)return error(400,"invalid_profile_key");
       const row=await admin.from("password_vault").select("id,website_url,updated_at").eq("id",p.accountId).maybeSingle();
       if(row.error||!row.data||row.data.updated_at!==p.revision||vaultOrigin(row.data.website_url)!==p.origin)return error(403,"account_changed");
-      const reg=await admin.rpc("harkas_register_delegation",{p_owner:owner,p_session:session,p_proof:p,p_website:row.data.website_url});
+      const reg=await admin.rpc(p.op==="register_account"?"harkas_register_delegation_account":"harkas_register_delegation",{p_owner:owner,p_session:session,p_proof:p,p_website:row.data.website_url});
       if(reg.error||reg.data!==true)return error(409,"registration_denied");
       return res({ok:true,grantId:p.grantId,profileId:p.profileId});
     }

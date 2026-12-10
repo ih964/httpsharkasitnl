@@ -1,5 +1,5 @@
 // Bulk is a convenience for individually scoped grants, never a wildcard.
-import { grantAccount, activeGrant, confirmProposal, MAX_GRANTS, PROPOSAL_MS } from "./delegation-store.js";
+import { grantAccount, activeGrant, confirmProposal, MAX_GRANTS, PROPOSAL_MS, markAmbiguousGrants } from "./delegation-store.js";
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EXT=/^[a-p]{32}$/;
 export function validateAccounts(input){
@@ -7,8 +7,7 @@ export function validateAccounts(input){
   const normalized=input.map(grantAccount);
   if(normalized.some(x=>!x))return null;
   if(new Set(normalized.map(x=>x.ownerId)).size!==1||
-    new Set(normalized.map(x=>x.accountId)).size!==normalized.length||
-    new Set(normalized.map(x=>x.origin)).size!==normalized.length)return null;
+    new Set(normalized.map(x=>x.accountId)).size!==normalized.length)return null;
   return normalized;
 }
 export function createGroupProposal(input,agentId,now=Date.now(),id=crypto.randomUUID()){
@@ -24,31 +23,51 @@ export function confirmGroupProposal(p,agentId,now=Date.now(),newId=()=>crypto.r
   if(confirmed.some(x=>!x)||new Set(confirmed.map(x=>x.id)).size!==confirmed.length)return null;
   return confirmed;
 }
-// Existing active origins are never silently replaced by bulk enrollment.
+// Expired, never locally activated approvals may be explicitly re-approved in
+// a new group. A registered grant is never replaced by bulk selection.
+export const renewablePending=(g,now=Date.now())=>g.centralRegistered!==true&&now-g.approvedAt>=600000;
+function retainedForGroup(existing,accounts,now){
+  const byId=new Map(accounts.map(a=>[a.accountId,a.ownerId]));
+  return existing.filter(g=>activeGrant(g,g.agentId,now)&&
+    !(byId.get(g.accountId)===g.ownerId&&renewablePending(g,now)));
+}
 export function groupFits(existing,accounts,now=Date.now()){
   const normalized=validateAccounts(accounts);
   if(!normalized||!Array.isArray(existing))return false;
-  const retained=existing.filter(g=>activeGrant(g,g.agentId,now));
-  const origins=new Set(retained.map(g=>g.origin));
-  return retained.length+normalized.length<=MAX_GRANTS&&!normalized.some(a=>origins.has(a.origin));
+  const retained=retainedForGroup(existing,normalized,now);
+  const accountIds=new Set(retained.map(g=>g.accountId));
+  return retained.length+normalized.length<=MAX_GRANTS&&!normalized.some(a=>accountIds.has(a.accountId));
 }
 export function appendGroup(existing,confirmed,profileId,now=Date.now()){
   if(!UUID.test(profileId||"")||!groupFits(existing,confirmed,now)||
     !confirmed.every(g=>activeGrant(g,g.agentId,now)))return null;
-  const retained=existing.filter(g=>activeGrant(g,g.agentId,now));
+  const retained=retainedForGroup(existing,confirmed,now);
   if(new Set([...retained,...confirmed].map(g=>g.id)).size!==retained.length+confirmed.length)return null;
-  return [...retained,...confirmed.map(g=>({...g,profileId,centralRegistered:false}))];
+  return markAmbiguousGrants([...retained,...confirmed.map(g=>({...g,profileId,centralRegistered:false}))]);
 }
-// Select only unique eligible origins; ambiguous sites require an explicit account choice.
+// All individually identified accounts are eligible, including shared origins.
+// Older clients continue to use the previous unambiguous selector.
 export function selectUnambiguous(accounts,limit=MAX_GRANTS){
   const counts=new Map();
   for(const a of accounts)counts.set(a.origin,(counts.get(a.origin)||0)+1);
   return accounts.filter(a=>counts.get(a.origin)===1).slice(0,Math.max(0,limit)).map(a=>a.accountId);
 }
-export function toggleAccount(selected,account,accounts,limit=MAX_GRANTS){
+export function selectAllAccounts(accounts,limit=MAX_GRANTS){
+  const selected=[],seen=new Set();let free=Math.max(0,limit);
+  for(const a of accounts){
+    if(seen.has(a.accountId))continue;
+    seen.add(a.accountId);
+    if(!a.renewable&&free<=0)continue;
+    if(!a.renewable)free--;
+    selected.push(a.accountId);
+    if(selected.length>=MAX_GRANTS)break;
+  }
+  return selected;
+}
+export function toggleAccount(selected,account,accounts,limit=MAX_GRANTS,multi=false){
   if(selected.includes(account.accountId))return selected.filter(x=>x!==account.accountId);
-  const next=selected.filter(id=>!accounts.some(a=>a.accountId===id&&a.origin===account.origin));
-  if(next.length>=limit)return selected;
+  const next=multi?selected:selected.filter(id=>!accounts.some(a=>a.accountId===id&&a.origin===account.origin));
+  if(multi?next.length>=MAX_GRANTS||(!account.renewable&&next.filter(id=>!accounts.some(a=>a.accountId===id&&a.renewable)).length>=limit):next.length>=limit)return selected;
   return [...next,account.accountId];
 }
 // Reuse the normal signed individual activation route, with bounded parallelism.

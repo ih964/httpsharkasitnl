@@ -15,8 +15,9 @@ async function setResult(nonce,r,state){
 async function retryUncontactedBridge(nonce){
   return serialized(async()=>{
     const r=await pending(nonce);
-    if(!r?.grant||r.bridgeReached||r.bridgeReloaded||inflight.has(nonce)||!Number.isInteger(r.bridgeTab)||
-       !matchesGrant(await grants(),r.grant,await pairedAgent())||!(await known()).includes(r.origin)||!await hasSite(r.origin))return;
+    if(!r?.fromAgent||r.bridgeReached||r.bridgeReloaded||inflight.has(nonce)||!Number.isInteger(r.bridgeTab)||
+       r.agentId!==await pairedAgent()||!(await known()).includes(r.origin)||!await hasSite(r.origin))return;
+    if(r.grant&&!matchesGrant(await grants(),r.grant,await pairedAgent()))return;
     const t=await chrome.tabs.get(r.bridgeTab);
     const expected=ADMIN+BRIDGE+"#"+new URLSearchParams({extension:chrome.runtime.id,nonce});
     // Never navigate, activate or touch an unrelated tab. The browser's own
@@ -119,7 +120,10 @@ async function start(mode, target, fromAgent=false) {
     // has been bound. Early hello messages wait briefly for that binding.
     const key=pendingPrefix+nonce;
     const agentId=await pairedAgent();
-    const grant=selectGrant((await grants()).filter(g=>g.centralRegistered===true),origin,agentId);
+    const candidates=await grants();
+    // Pending or multiple accounts cannot be ignored to force automatic selection.
+    const selected=selectGrant(candidates,origin,agentId);
+    const grant=selected?.centralRegistered===true?selected:null;
     const req={mode,origin,documentId,targetTab:target.id,targetWindow:target.windowId,targetUrl:target.url,compact:false,fromAgent:true,agentId,grant,bridgeTab:null,expires:Date.now()+TTL};
     await setResult(nonce,req,grant?"pending":"approval_required");
     await chrome.storage.session.set({[key]:req});
@@ -131,7 +135,7 @@ async function start(mode, target, fromAgent=false) {
       // Do not resurrect a revoked or expired pending request.
       if(!await pending(nonce))return fail("Verzoek ingetrokken.");
       await chrome.storage.session.set({[key]:req});
-      if(req.grant&&chrome.tabs?.reload)setTimeout(()=>{void retryUncontactedBridge(nonce).catch(()=>{});},5000);
+      if(chrome.tabs?.reload)setTimeout(()=>{void retryUncontactedBridge(nonce).catch(()=>{});},5000);
       return {ok:true,approvalRequired:!req.grant,requestId:nonce};
     }catch(e){await chrome.storage.session.remove(key);throw e;}
   }
@@ -246,7 +250,7 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
           if(!p||p.tabId!==sender.tab.id)return fail("Open het oorspronkelijke bevestigingstabblad.");
           const g=confirmProposal(p,agentId);
           if(!g||!(await known()).includes(g.origin)||!await hasSite(g.origin)||!(await chrome.storage.local.get(enabledKey))[enabledKey])return fail("Machtiging verlopen of website niet toegestaan.");
-          const old=(await grants()).filter(x=>x.origin===g.origin);
+          const old=(await grants()).filter(x=>x.accountId===g.accountId&&x.ownerId===g.ownerId);
           await revokeGrants(old.map(x=>x.id));
           const profile=await identity();
           await chrome.storage.local.set({[GRANTS_KEY]:putGrant(await grants(),{...g,profileId:profile.profileId,centralRegistered:false})});
@@ -350,7 +354,7 @@ chrome.runtime.onMessageExternal.addListener((msg,sender,reply)=>{
       return serialized(async()=>{
         const agentId=await pairedAgent();
         if(msg.type==="adminDelegationList"){
-          return {ok:true,grants:(await grants()).filter(g=>g.ownerId===msg.ownerId&&activeGrant(g,agentId)).map(grantMetadata),paired:agentIdValid(agentId),bulkDelegations:true};
+          return {ok:true,grants:(await grants()).filter(g=>g.ownerId===msg.ownerId&&activeGrant(g,agentId)).map(grantMetadata),paired:agentIdValid(agentId),bulkDelegations:true,multiAccountDelegations:true};
         }
         if(msg.type==="adminOpenDelegations"){
           await chrome.tabs.create({url:chrome.runtime.getURL("permissions.html"),active:true});return {ok:true};
@@ -358,7 +362,7 @@ chrome.runtime.onMessageExternal.addListener((msg,sender,reply)=>{
         if(msg.type==="adminRegistrationProof"){
           const g=(await grants()).find(g=>g.id===msg.grantId&&g.ownerId===msg.ownerId);
           if(!g||g.centralRegistered||!activeGrant(g,agentId)||Date.now()-g.approvedAt>=ENROLL_MS||!(await known()).includes(g.origin)||!await hasSite(g.origin))return fail("Machtiging ontbreekt of de eenmalige bevestiging is verlopen.");
-          const proof=await signedProof(g,"register");
+          const proof=await signedProof(g,"register_account");
           if(!validProof(proof))return fail("Machtigingsbewijs ongeldig.");
           return {ok:true,proof};
         }
@@ -381,7 +385,7 @@ chrome.runtime.onMessageExternal.addListener((msg,sender,reply)=>{
         const p=proposal&&group&&proposal.accounts.length===1&&msg.autoActivate===true?{...proposal,autoActivate:true}:proposal;
         if(!p||!(await chrome.storage.local.get(enabledKey))[enabledKey])return fail("Koppel de agent en sta de websites toe.");
         const accounts=group?p.accounts:[p];
-        if(group&&!groupFits(await grants(),accounts))return fail("De groep bevat al gemachtigde websites of overschrijdt de limiet. Vernieuw de selectie.");
+        if(group&&!groupFits(await grants(),accounts))return fail("De groep bevat al gemachtigde accounts of overschrijdt de limiet. Vernieuw de selectie.");
         const domains=new Set(await known());
         for(const a of accounts)if(!domains.has(a.origin)||!await hasSite(a.origin))return fail("Niet alle geselecteerde websites zijn toegestaan. Synchroniseer en controleer de herkenning.");
         await saveProposal(p);
@@ -418,6 +422,12 @@ chrome.runtime.onMessageExternal.addListener((msg,sender,reply)=>{
         if(!validProof(proof))return fail("Inlogaanvraag verlopen.");
         await chrome.storage.session.set({[pendingPrefix+msg.nonce]:{...live,bridgeReached:true,proof}});
         return {ok:true,mode:live.mode,origin:live.origin,compact:!!live.compact,delegation:grantMetadata(live.grant),proof};
+      });
+      if(r.fromAgent)return serialized(async()=>{
+        const live=await pending(msg.nonce);
+        if(!live||!isBridge(sender,live)||live.grant||live.agentId!==await pairedAgent())return fail("Inlogaanvraag ingetrokken of verlopen.");
+        await chrome.storage.session.set({[pendingPrefix+msg.nonce]:{...live,bridgeReached:true}});
+        return {ok:true,mode:live.mode,origin:live.origin,compact:!!live.compact,delegation:null};
       });
       return {ok:true,mode:r.mode,origin:r.origin,compact:!!r.compact,delegation:null};
     }

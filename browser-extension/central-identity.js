@@ -1,4 +1,4 @@
-import { b64, proofBytes, openCredentials, uuid } from "./central-protocol.mjs";
+import { b64, proofBytes, openCredentials, uuid, isRegistration } from "./central-protocol.mjs";
 // Private keys are non-extractable CryptoKeys persisted in extension-origin IndexedDB.
 // They are never exposed via runtime messages, chrome.storage, an external page, or the agent.
 let loading;
@@ -28,10 +28,10 @@ export async function signedProof(g,op,request={}){
   const id=await identity();
   if(g.profileId&&g.profileId!==id.profileId)throw Error("Machtiging hoort bij een ander browserprofiel.");
   const p={op,grantId:g.id,ownerId:g.ownerId,accountId:g.accountId,profileId:id.profileId,agentId:g.agentId,origin:g.origin,revision:g.revision,
-    approvedAt:g.approvedAt,expiresAt:g.expiresAt,issuedAt:Date.now(),nonce:op==="register"?g.id:request.nonce,
-    documentId:op==="register"?"":request.documentId,targetUrl:op==="register"?"":request.targetUrl,
-    signKey:op==="register"?b64(await crypto.subtle.exportKey("spki",id.sign.publicKey)):"",
-    encryptKey:op==="register"?b64(await crypto.subtle.exportKey("spki",id.encrypt.publicKey)):""};
+    approvedAt:g.approvedAt,expiresAt:g.expiresAt,issuedAt:Date.now(),nonce:isRegistration(op)?g.id:request.nonce,
+    documentId:isRegistration(op)?"":request.documentId,targetUrl:isRegistration(op)?"":request.targetUrl,
+    signKey:isRegistration(op)?b64(await crypto.subtle.exportKey("spki",id.sign.publicKey)):"",
+    encryptKey:isRegistration(op)?b64(await crypto.subtle.exportKey("spki",id.encrypt.publicKey)):""};
   p.signature=b64(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},id.sign.privateKey,proofBytes(p)));
   return p;
 }
