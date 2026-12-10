@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { accountForEnrollment, prepareNewAccount, activateNewAccount, newAccountPreferenceKey } from "@/lib/new-account-delegation.js";
+import { inspectDelegationEntry, reviewedWebsite } from "@/lib/delegation-diagnostics.js";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -158,6 +159,12 @@ const AdminPasswords = () => {
   const [manualCopy, setManualCopy] = useState<ManualCopy | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  type WebsiteReview = Pick<VaultItem,"id"|"title"|"website_url"|"updated_at"> & {ownerId:string};
+  const [websiteReview,setWebsiteReview]=useState<WebsiteReview|null>(null);
+  const [websiteDraft,setWebsiteDraft]=useState("");
+  const [websiteConfirmed,setWebsiteConfirmed]=useState(false);
+  const [websiteSaving,setWebsiteSaving]=useState(false);
+  const websiteSaveRef=useRef(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<VaultItem | null>(null);
   const [form, setForm] = useState({ ...emptyForm });
@@ -184,6 +191,7 @@ const AdminPasswords = () => {
   useEffect(() => { load(); }, []);
   useEffect(()=>{
     setPreferAgent(false);setRequestAgent(false);setEnrollment(null);setEnrollmentMessageText("");
+    setWebsiteReview(null);setWebsiteDraft("");setWebsiteConfirmed(false);
     if(ownerId&&isAdmin){try{setPreferAgent(localStorage.getItem(newAccountPreferenceKey(ownerId))==="true");}catch{}}
     return ()=>{enrollmentController.current?.abort();};
   },[ownerId,isAdmin]);
@@ -261,6 +269,38 @@ const AdminPasswords = () => {
     setDialogOpen(true);
   };
 
+  function openWebsiteReview(id:string){
+    if(!isAdmin||!ownerId||websiteSaveRef.current)return;
+    const item=items.find(x=>x.id===id);
+    if(!item||!inspectDelegationEntry(item,ownerId).canReview)return;
+    setWebsiteReview({id:item.id,title:item.title,website_url:item.website_url,updated_at:item.updated_at,ownerId});
+    setWebsiteDraft("");setWebsiteConfirmed(false);
+  }
+  function closeWebsiteReview(){
+    if(websiteSaveRef.current)return;
+    setWebsiteReview(null);setWebsiteDraft("");setWebsiteConfirmed(false);
+  }
+  async function saveWebsiteReview(trusted:boolean){
+    const review=websiteReview;
+    if(!trusted||!review||!websiteConfirmed||!isAdmin||ownerId!==review.ownerId||websiteSaveRef.current)return;
+    const validated=reviewedWebsite(websiteDraft,review,review.ownerId);
+    if(!validated){toast({title:"Geef een geldig, geverifieerd HTTPS-inlogadres op",variant:"destructive"});return;}
+    websiteSaveRef.current=true;setWebsiteSaving(true);
+    let committed=false;
+    try{
+      if(await sessionOwner()!==review.ownerId)throw Error("De beheerderssessie is gewijzigd.");
+      let query=supabase.from("password_vault").update({website_url:validated.value}).eq("id",review.id).eq("updated_at",review.updated_at);
+      query=review.website_url===null?query.is("website_url",null):query.eq("website_url",review.website_url);
+      const {data,error}=await query.select("id,website_url,updated_at").maybeSingle();
+      if(error||data?.id!==review.id||data.website_url!==validated.value)throw Error("Wijziging niet bevestigd. Vernieuw de kluis en controleer het account.");
+      committed=true;
+      setWebsiteReview(null);setWebsiteDraft("");setWebsiteConfirmed(false);
+      toast({title:"Websiteadres bijgewerkt",description:"Er is geen inlogmachtiging verleend."});
+      await load();
+      setDelegationRefresh(x=>x+1);
+    }catch(e){toast({title:committed?"Adres opgeslagen; vernieuw de kluis":"Websiteadres niet bevestigd",description:committed?undefined:e instanceof Error?e.message:"Controleer het account.",variant:committed?"default":"destructive"});}
+    finally{websiteSaveRef.current=false;setWebsiteSaving(false);}
+  }
   const encryptPassword = async (plain: string) => {
     const { data, error } = await supabase.functions.invoke("encrypt-password", {
       body: { password: plain },
@@ -416,7 +456,7 @@ const AdminPasswords = () => {
           {enrollment&&<Button size="sm" variant="outline" onClick={()=>{enrollmentController.current?.abort();setEnrollment(null);setEnrollmentError(false);setEnrollmentMessageText("Automatische registratie gestopt. Een reeds verleende machtiging kan in het machtigingenbeheer worden ingetrokken.");setDelegationRefresh(x=>x+1);}}>Automatische registratie stoppen</Button>}
         </AlertDescription>
       </Alert>}
-      <AdminDelegations items={items} refreshKey={delegationRefresh} />
+      <AdminDelegations items={items} refreshKey={delegationRefresh} itemsLoading={loading} onReviewWebsite={openWebsiteReview} />
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-3xl font-heading font-bold">Wachtwoorden</h1>
@@ -540,6 +580,20 @@ const AdminPasswords = () => {
               </DialogFooter>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={websiteReview!==null} onOpenChange={open=>{if(!open)closeWebsiteReview();}}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader><DialogTitle>Websiteadres corrigeren</DialogTitle><DialogDescription>Wijzig alleen het inlogadres van dit account. Je wachtwoord, gebruikersnaam en notities blijven ongewijzigd. Machtigingen worden niet automatisch verleend.</DialogDescription></DialogHeader>
+          {websiteReview&&<div className="space-y-3">
+            <p className="font-medium break-all">{websiteReview.title}</p>
+            <Label htmlFor="review-website-url">Geverifieerd HTTPS-inlogadres</Label>
+            <Input id="review-website-url" type="url" autoComplete="off" placeholder="https://voorbeeld.nl/login" value={websiteDraft} disabled={websiteSaving} onChange={e=>{setWebsiteDraft(e.target.value);setWebsiteConfirmed(false);}} />
+            <p className="text-sm text-muted-foreground">Gebruik geen adres met een token, wachtwoord, query of fragment. Laat records zonder browserlogin ongemoeid.</p>
+            <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={websiteConfirmed} disabled={websiteSaving||!reviewedWebsite(websiteDraft,websiteReview,websiteReview.ownerId)} onChange={e=>{if(e.nativeEvent.isTrusted)setWebsiteConfirmed(e.target.checked);}}/><span>Ik heb gecontroleerd dat dit inlogadres bij dit specifieke account hoort.</span></label>
+          </div>}
+          <DialogFooter><Button variant="ghost" disabled={websiteSaving} onClick={closeWebsiteReview}>Annuleren</Button><Button disabled={websiteSaving||!websiteReview||!websiteConfirmed||!reviewedWebsite(websiteDraft,websiteReview,websiteReview.ownerId)} onClick={e=>void saveWebsiteReview(e.nativeEvent.isTrusted)}>{websiteSaving?"Opslaan...":"Alleen websiteadres opslaan"}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 
