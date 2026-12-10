@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { originOf } from "../../../browser-extension/security.js";
+import { delegationOverview } from "@/lib/delegation-diagnostics.js";
 import { selectUnambiguous, selectAllAccounts, renewablePending, toggleAccount, activateGroup } from "../../../browser-extension/bulk-delegations.js";
 type Entry = { id: string; title: string; username?: string | null; website_url: string | null; updated_at: string };
 type LocalGrant = { id:string; accountId:string; title:string; origin:string; revision:string; approvedAt:number; expiresAt:number; profileId:string|null; centralRegistered:boolean; requiresAccountChoice?:boolean };
@@ -32,7 +33,7 @@ async function central(body:Record<string,unknown>){
   if(!r.data)throw Error("Centrale beveiliging niet beschikbaar.");
   return r.data;
 }
-export default function AdminDelegations({items,refreshKey=0}:{items:Entry[];refreshKey?:number}){
+export default function AdminDelegations({items,refreshKey=0,itemsLoading=false,onReviewWebsite}:{items:Entry[];refreshKey?:number;itemsLoading?:boolean;onReviewWebsite?:(id:string)=>void}){
   const {session,isAdmin,isLoading,signOut}=useAuth();
   const ownerId=session?.user.id;
   const [local,setLocal]=useState<LocalGrant[]>([]),[server,setServer]=useState<CentralGrant[]>([]);
@@ -43,7 +44,8 @@ export default function AdminDelegations({items,refreshKey=0}:{items:Entry[];ref
   const [bulk,setBulk]=useState(false),[selectedIds,setSelectedIds]=useState<string[]>([]),[query,setQuery]=useState("");
   const busyRef=useRef(false);
   const [factor,setFactor]=useState(""),[code,setCode]=useState("");
-  const candidates=useMemo(()=>items.filter(x=>!!originOf(x.website_url)&&x.updated_at&&!["www.harkasit.nl","harkasit.nl"].includes(new URL(originOf(x.website_url)!).hostname)),[items]);
+  const overview=useMemo(()=>delegationOverview(items,ownerId),[items,ownerId]);
+  const candidates:Entry[]=overview.eligible;
   const capacity=Math.max(0,200-local.length);
   const available=useMemo(()=>candidates.flatMap(x=>{
     const origin=originOf(x.website_url);
@@ -52,6 +54,7 @@ export default function AdminDelegations({items,refreshKey=0}:{items:Entry[];ref
     return origin&&(!existing||renewable)?[{...x,accountId:x.id,origin,renewable}]:[];
   }),[candidates,local,multi]);
   const chosen=available.filter(x=>selectedIds.includes(x.id));
+  const unavailable=candidates.filter(x=>!available.some(a=>a.id===x.id));
   const chosenNew=chosen.filter(x=>!x.renewable).length;
   const canSelect=capacity>0||(multi&&available.some(x=>x.renewable));
   const visible=available.filter(x=>(x.title+" "+x.origin+" "+(x.username||"")).toLowerCase().includes(query.trim().toLowerCase()));
@@ -150,6 +153,11 @@ export default function AdminDelegations({items,refreshKey=0}:{items:Entry[];ref
   return <Card className="mb-4"><CardHeader><CardTitle>Work Agent – centrale inlogmachtigingen</CardTitle></CardHeader><CardContent className="space-y-3">
     <p className="text-sm text-muted-foreground">Eenmalige accountmachtiging voor dit browserprofiel, maximaal 90 dagen. De server controleert iedere aanvraag; de Password Manager ontvangt alleen versleutelde gegevens. Geen wachtwoordexport. Intrekken kan ook vanaf een andere browser.</p>
     <p className="text-sm">{ready?"Centrale controle beschikbaar":"Centrale controle niet beschikbaar"} · {paired?"Work Agent gekoppeld":"Extensie bijwerken of koppelen"}</p>
+    {!itemsLoading&&<div className="grid gap-2 sm:grid-cols-3 text-sm">
+      <div className="rounded border p-3"><strong className="block text-lg">{overview.total}</strong>Accounts in de kluis</div>
+      <div className="rounded border p-3"><strong className="block text-lg">{candidates.length}</strong>Geschikt voor webmachtiging</div>
+      <div className="rounded border p-3"><strong className="block text-lg">{overview.excluded.length}</strong>Niet geschikt / gegevens ontbreken</div>
+    </div>}
     {bulk ? <div className="space-y-3 rounded border p-3">
       <h3 className="font-medium">Meerdere accounts in één keer machtigen</h3>
       <p className="text-sm text-muted-foreground">Selecteer alleen accounts die de Work Agent voor je opdrachten mag gebruiken. {multi?"Meerdere accounts per website zijn toegestaan. Bij een onduidelijke accountkeuze vraagt Password Manager om jouw keuze.":"Deze browserversie ondersteunt één account per website; herlaad Password Manager 1.6.0 voor meerdere accounts."} Al gemachtigde accounts worden niet vervangen. Nieuwe accounts worden niet automatisch toegevoegd.</p>
@@ -158,9 +166,36 @@ export default function AdminDelegations({items,refreshKey=0}:{items:Entry[];ref
       <div className="max-h-72 overflow-auto divide-y rounded border" aria-label="Beschikbare accounts">
         {visible.length?visible.map(x=><label key={x.id} className="flex items-start gap-3 p-2 text-sm"><input type="checkbox" className="mt-1" checked={selectedIds.includes(x.id)} disabled={!ready||!paired||busy} onChange={()=>setSelectedIds(ids=>toggleAccount(ids,x,available,capacity,multi))}/><span className="min-w-0 break-all"><strong>{x.title}</strong><br/>{x.origin}{x.username?" · "+x.username:""}{x.renewable&&<span className="block text-muted-foreground">Eerdere aanvraag verlopen; opnieuw bevestigen.</span>}{available.filter(a=>a.origin===x.origin).length>1&&<span className="block text-muted-foreground">{multi?"Meerdere accounts op deze website; inlogkeuze vereist.":"Meerdere accounts: kies er één."}</span>}</span></label>):<p className="p-3 text-sm text-muted-foreground">Geen beschikbare accounts in deze selectie.</p>}
       </div>
-      <p className="text-sm" role="status">{chosen.length} geselecteerd · {capacity} beschikbare machtigingen in dit profiel{available.filter(x=>!x.renewable).length>capacity?` · profielgrens: maximaal ${capacity} extra accounts, naast herbevestigingen`:""}</p>
+      <div className="space-y-1 text-sm" role="status">
+        <p className="font-medium">{chosen.length} van {overview.total} kluisaccounts geselecteerd · {available.length} selecteerbaar</p>
+        <p className="text-muted-foreground">{overview.excluded.length} niet geschikt · {unavailable.length} geschikt, maar niet opnieuw selecteerbaar</p>
+        <p className="text-muted-foreground">Capaciteit browserprofiel: {local.length} van 200 plekken bezet, {capacity} vrij. Dit is geen telling van je kluisaccounts.{available.filter(x=>!x.renewable).length>capacity?" De profielgrens beperkt het aantal nieuwe machtigingen.":""}</p>
+      </div>
       <Button disabled={!ready||!paired||busy||!chosen.length||chosenNew>capacity||chosen.length>200} onClick={e=>{if(e.nativeEvent.isTrusted)void run(proposeGroup);}}>Machtig {chosen.length} geselecteerde accounts</Button>
     </div>:<p className="text-sm text-muted-foreground">Herlaad Harkas Password Manager 1.5.1 voor groepsmachtigingen. Individuele machtigingen blijven beschikbaar.</p>}
+    {!itemsLoading&&overview.excluded.length>0&&<details className="rounded border p-3">
+      <summary className="cursor-pointer font-medium">Waarom zijn {overview.excluded.length} accounts uitgesloten?</summary>
+      <div className="mt-3 space-y-3">
+        <p className="text-sm text-muted-foreground">{overview.counts.missing} zonder websiteadres · {overview.counts.invalid} ongeldig adres{overview.counts.protected? " · "+overview.counts.protected+" beschermde website":""}{overview.counts.metadata?" · "+overview.counts.metadata+" onvolledige accountgegevens":""}. Een API-sleutel, databasewachtwoord of wifi-code heeft niet altijd een browserlogin. Vul alleen een aantoonbaar bij dit account horend adres in.</p>
+        <div className="max-h-96 overflow-auto divide-y rounded border">
+          {overview.excluded.map((x:{entry:Entry;message:string;canReview:boolean})=><div key={x.entry.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+            <div className="min-w-0"><p className="break-all text-sm font-medium">{x.entry.title}</p><p className="text-sm text-muted-foreground">{x.message}</p></div>
+            {x.canReview&&onReviewWebsite&&<Button size="sm" variant="outline" disabled={busy} onClick={e=>{if(e.nativeEvent.isTrusted)onReviewWebsite(x.entry.id);}}>Websiteadres corrigeren</Button>}
+          </div>)}
+        </div>
+      </div>
+    </details>}
+    {!itemsLoading&&unavailable.length>0&&<details className="rounded border p-3">
+      <summary className="cursor-pointer text-sm font-medium">{unavailable.length} geschikte accounts niet opnieuw selecteerbaar</summary>
+      <div className="mt-2 max-h-80 overflow-auto divide-y">
+        {unavailable.map(x=>{
+          const g=local.find(g=>g.accountId===x.id);
+          const registered=g&&g.centralRegistered&&server.some(a=>a.id===g.id&&a.account_id===x.id&&a.origin===g.origin&&a.profile_id===g.profileId&&a.revision===x.updated_at&&!a.revoked_at&&Number(a.expires_at_ms)>Date.now());
+          const reason=registered?"Al centraal geactiveerd in dit profiel":g?.centralRegistered?"Bestaande registratie niet bevestigd; controleer de machtiging hieronder":g?"Lokaal bevestigd; centrale activering nodig":"Oudere extensie beperkt meerdere accounts op dezelfde website";
+          return <div key={x.id} className="p-2 text-sm"><strong>{x.title}</strong><p className="text-muted-foreground">{reason}</p></div>;
+        })}
+      </div>
+    </details>}
     <details className="rounded border p-3"><summary className="cursor-pointer text-sm font-medium">Eén account machtigen of opnieuw bevestigen</summary><div className="mt-3 space-y-2">
       <label htmlFor="delegation-account" className="text-sm font-medium">Account machtigen</label>
       <select id="delegation-account" value={selected} onChange={e=>setSelected(e.target.value)} className="w-full rounded-md border bg-background p-2" disabled={!ready||!paired||busy}>
