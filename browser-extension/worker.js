@@ -61,6 +61,109 @@ const pendingPrefix = "request:";
 const knownKey = "recognizedOrigins";
 const enabledKey = "recognitionEnabled";
 const allHttps = "https://*/*";
+// Automatic synchronization is metadata-only, tied to the existing linked
+// profile and authenticated owner. It cannot create a delegation or request
+// a new host permission. A separate bounded job owns at most one inactive tab.
+const syncOwnerKey="vaultSyncOwnerV1",syncInfoKey="vaultSyncInfoV1",syncPausedKey="vaultSyncPausedV1";
+const syncJobKey="vaultSyncJobV1",syncAlarm="harkas-vault-metadata-sync";
+const SYNC_PERIOD=5*60000;
+async function syncState(){return (await chrome.storage.local.get(syncInfoKey))[syncInfoKey]||{};}
+async function setSyncState(patch){await chrome.storage.local.set({[syncInfoKey]:{...await syncState(),...patch}});}
+async function autoSyncOwner(){
+  const s=await chrome.storage.local.get([syncOwnerKey,syncPausedKey,knownKey,enabledKey,agentKey]);
+  return uuid(s[syncOwnerKey])&&!s[syncPausedKey]&&Array.isArray(s[knownKey])&&s[enabledKey]&&agentIdValid(s[agentKey])&&await hasSite(ADMIN)?s[syncOwnerKey]:null;
+}
+async function syncInfo(){
+  const s=await chrome.storage.local.get([syncOwnerKey,syncPausedKey]);
+  return {...await syncState(),backgroundEnabled:!!await autoSyncOwner(),paused:s[syncPausedKey]===true,ownerLinked:uuid(s[syncOwnerKey])};
+}
+async function reconcileSyncAlarm(){
+  if(!chrome.alarms?.get)return;
+  if(await autoSyncOwner()){
+    if(!await chrome.alarms.get(syncAlarm))await chrome.alarms.create(syncAlarm,{periodInMinutes:5});
+  }else await chrome.alarms.clear(syncAlarm);
+}
+async function syncJob(){return (await chrome.storage.session.get(syncJobKey))[syncJobKey]||null;}
+function syncBridgeUrl(nonce){return ADMIN+BRIDGE+"#"+new URLSearchParams({extension:chrome.runtime.id,nonce});}
+async function closeSyncJob(job){
+  if(!job)return true;
+  if(!Number.isInteger(job.bridgeTab)){await chrome.storage.session.remove(syncJobKey);return true;}
+  let tab;
+  try{tab=await chrome.tabs.get(job.bridgeTab);}catch{await chrome.storage.session.remove(syncJobKey);return true;}
+  const expected=syncBridgeUrl(job.nonce);
+  const same=tab.url===expected||tab.pendingUrl===expected;
+  if(tab.incognito)return false;
+  if(!same){
+    // If the user navigated elsewhere, this is no longer our tab.
+    if(tab.url&&tab.url!=="about:blank"){await chrome.storage.session.remove(syncJobKey);return true;}
+    return false;
+  }
+  // Never close a tab selected by the user. Do not accumulate more jobs.
+  if(tab.active||job.adopted){await chrome.storage.session.set({[syncJobKey]:{...job,adopted:true}});return false;}
+  try{await chrome.tabs.remove(job.bridgeTab);await chrome.storage.session.remove(syncJobKey);return true;}catch{return false;}
+}
+async function cancelAutoSync(){
+  const j=await syncJob();
+  if(j){await chrome.storage.session.remove(pendingPrefix+j.nonce);await closeSyncJob(j);}
+  await chrome.alarms?.clear?.(syncAlarm);
+}
+async function acceptMetadata(origins,ownerId,snapshotAt,{manual=false}={}){
+  if(!validOrigins(origins)||origins.some(x=>new URL(x).hostname.includes("*"))||!uuid(ownerId)||!Number.isSafeInteger(snapshotAt)||snapshotAt<=0||snapshotAt>Date.now()+5000||Date.now()-snapshotAt>=TTL)
+    return fail("Ongeldige of verlopen websitegegevens.");
+  const linked=(await chrome.storage.local.get(syncOwnerKey))[syncOwnerKey];
+  if(linked&&linked!==ownerId&&!manual)return fail("Open Harkas Password Manager en bevestig de koppeling voor dit account.");
+  const info=await syncState();
+  if(linked===ownerId&&Number(info.snapshotAt)>snapshotAt)return {ok:true,superseded:true};
+  const before=await known(),next=[...new Set(origins)].sort();
+  const changed=before.length!==next.length||before.some(x=>!next.includes(x));
+  if(changed||manual||!Array.isArray((await chrome.storage.local.get(knownKey))[knownKey])){
+    const result=await updateOrigins(next);if(!result.ok)return result;
+  }
+  await chrome.storage.local.set({[syncOwnerKey]:ownerId,[syncInfoKey]:{...info,snapshotAt,lastSuccessAt:Date.now(),state:"synced",count:next.length}});
+  await reconcileSyncAlarm();
+  return {ok:true,count:next.length,changed};
+}
+async function retryAutoSync(nonce){
+  return serialized(async()=>{
+    const r=await pending(nonce),j=await syncJob();
+    if(!r?.autoSync||!j||j.nonce!==nonce||r.bridgeReached||r.bridgeReloaded||!Number.isInteger(r.bridgeTab)||
+       r.ownerId!==await autoSyncOwner()||r.agentId!==await pairedAgent())return;
+    const t=await chrome.tabs.get(r.bridgeTab),expected=syncBridgeUrl(nonce);
+    if(t.active||t.incognito||t.discarded||t.windowId!==r.targetWindow||(t.url!==expected&&t.pendingUrl!==expected))return;
+    await chrome.storage.session.set({[pendingPrefix+nonce]:{...r,bridgeReloaded:true}});
+    await chrome.tabs.reload(r.bridgeTab);
+  });
+}
+async function runAutoSync(){
+  const ownerId=await autoSyncOwner();
+  if(!ownerId){await cancelAutoSync();return;}
+  const previous=await syncJob();
+  if(previous){
+    if(previous.expires>Date.now()&&await pending(previous.nonce))return;
+    await chrome.storage.session.remove(pendingPrefix+previous.nonce);
+    if(!await closeSyncJob(previous))return;
+  }
+  const info=await syncState(),now=Date.now();
+  // Avoid redundant fetches when the open Admin page has already synchronized.
+  if(now-Math.max(info.lastSuccessAt||0,info.lastAttemptAt||0)<SYNC_PERIOD)return;
+  const windows=await chrome.windows.getAll({windowTypes:["normal"]});
+  const win=windows.find(x=>!x.incognito&&["normal","maximized"].includes(x.state)&&Number.isInteger(x.id));
+  if(!win)return;
+  const nonce=crypto.randomUUID(),key=pendingPrefix+nonce,agentId=await pairedAgent();
+  const req={mode:"sync",origin:null,documentId:null,autoSync:true,ownerId,agentId,targetTab:null,targetWindow:win.id,bridgeTab:null,compact:false,startedAt:now,expires:now+TTL};
+  await setSyncState({lastAttemptAt:now,state:"checking"});
+  await chrome.storage.session.set({[key]:req,[syncJobKey]:{nonce,bridgeTab:null,expires:req.expires}});
+  try{
+    const tab=await chrome.tabs.create({windowId:win.id,url:syncBridgeUrl(nonce),active:false});
+    if(!Number.isInteger(tab?.id))throw Error("Geen synchronisatietab.");
+    req.bridgeTab=tab.id;
+    await chrome.storage.session.set({[key]:req,[syncJobKey]:{nonce,bridgeTab:tab.id,expires:req.expires}});
+    if(chrome.tabs?.reload)setTimeout(()=>{void retryAutoSync(nonce).catch(()=>{});},5000);
+  }catch{
+    await chrome.storage.session.remove([key,syncJobKey]);
+    await setSyncState({state:"unavailable"});
+  }
+}
 async function hasAllHttps(){return await chrome.permissions.contains({origins:[allHttps]});}
 async function hasSite(origin){
   const pattern=origin&&hostPattern(origin);
@@ -214,7 +317,7 @@ async function status(){
   const alwaysPermission=await hasAllHttps();
   for(const p of patterns)if(alwaysPermission||await chrome.permissions.contains({origins:[p]}))allowed.push(p);
   const active=new Set((await chrome.scripting.getRegisteredContentScripts()).filter(s=>s.id.startsWith(prefix)).flatMap(s=>s.matches||[]).filter(p=>allowed.includes(p)));
-  return {ok:true,origins,activeCount:active.size,missingPatterns:patterns.filter(p=>!allowed.includes(p)),agentPaired:agentIdValid((await chrome.storage.local.get(agentKey))[agentKey]),alwaysPermission,recognitionEnabled:!!(await chrome.storage.local.get(enabledKey))[enabledKey]};
+  return {ok:true,origins,activeCount:active.size,missingPatterns:patterns.filter(p=>!allowed.includes(p)),agentPaired:agentIdValid((await chrome.storage.local.get(agentKey))[agentKey]),alwaysPermission,recognitionEnabled:!!(await chrome.storage.local.get(enabledKey))[enabledKey],sync:await syncInfo()};
 }
 function trustedAdminVault(sender){
   try{const u=new URL(sender.url);return sender.tab?.id!=null&&sender.frameId===0&&sender.origin===ADMIN&&u.origin===ADMIN&&u.pathname==="/admin/wachtwoorden";}catch{return false;}
@@ -275,27 +378,34 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
         return start(msg.type,tab);
       }
       if (msg.type === "status") return serialized(status);
+      if (msg.type === "pauseAutoSync" || msg.type === "resumeAutoSync") return serialized(async()=>{
+        const paused=msg.type==="pauseAutoSync";
+        await chrome.storage.local.set({[syncPausedKey]:paused});
+        if(paused)await cancelAutoSync();else await reconcileSyncAlarm();
+        return {ok:true};
+      });
       if (msg.type === "pairAgent") {
         if(!agentIdValid(msg.id))return fail("Ongeldig extensie-ID.");
-        return serialized(async()=>{if(await pairedAgent()!==msg.id){await revokeGrants((await grants()).map(g=>g.id));await chrome.storage.session.remove(PROPOSALS_KEY);}await chrome.storage.local.set({[agentKey]:msg.id});return {ok:true};});
+        return serialized(async()=>{if(await pairedAgent()!==msg.id){await cancelAutoSync();await revokeGrants((await grants()).map(g=>g.id));await chrome.storage.session.remove(PROPOSALS_KEY);}await chrome.storage.local.set({[agentKey]:msg.id});await reconcileSyncAlarm();return {ok:true};});
       }
       if (msg.type === "unpairAgent") {
         return serialized(async()=>{
           await revokeGrants((await grants()).map(g=>g.id));await chrome.storage.session.remove(PROPOSALS_KEY);
           await chrome.storage.local.remove(agentKey);
+          await cancelAutoSync();
           const all=await chrome.storage.session.get(null);
           await chrome.storage.session.remove(Object.keys(all).filter(k=>k.startsWith(pendingPrefix)&&all[k]?.fromAgent));
           return {ok:true};
         });
       }
-      if (msg.type === "enable") return serialized(enableRecognition);
+      if (msg.type === "enable") return serialized(async()=>{const r=await enableRecognition();await reconcileSyncAlarm();return r;});
       if (msg.type === "enableAlways") return serialized(async()=>{
         if(!await hasAllHttps())return fail("Geef eerst de eenmalige browsertoestemming.");
-        return enableRecognition();
+        const r=await enableRecognition();await reconcileSyncAlarm();return r;
       });
       if (msg.type === "forget") return serialized(async()=>{
         await revokeGrants((await grants()).map(g=>g.id));await chrome.storage.session.remove(PROPOSALS_KEY);
-        await disableRecognition(); await chrome.storage.local.remove([knownKey,agentKey,GRANTS_KEY]);
+        await cancelAutoSync(); await disableRecognition(); await chrome.storage.local.remove([knownKey,agentKey,GRANTS_KEY,syncOwnerKey,syncInfoKey,syncPausedKey]);
         const all = await chrome.storage.session.get(null);
         await chrome.storage.session.remove(Object.keys(all).filter(k=>k.startsWith(pendingPrefix)));
         return {ok:true};
@@ -337,7 +447,7 @@ chrome.runtime.onMessageExternal.addListener((msg,sender,reply)=>{
         // the missing prerequisite rather than incorrectly claiming navigation.
         const origin=originOf(msg.expectedUrl);
         if(!origin||!msg.expectedUrl.startsWith("https://"))return fail("Alleen HTTPS-inlogpagina's zijn toegestaan.");
-        if(!(await known()).includes(origin))return fail("Website ontbreekt in de gesynchroniseerde kluis. Synchroniseer websites in Harkas Password Manager.");
+        if(!(await known()).includes(origin))return fail("Website ontbreekt nog in de gesynchroniseerde kluis. Controleer de automatische synchronisatiestatus in Password Manager.");
         if(!(await chrome.storage.local.get(enabledKey))[enabledKey]||!await hasSite(origin))
           return fail("Herkenning of browsertoestemming ontbreekt. Schakel Altijd herkennen eenmalig in.");
         const tab=await chrome.tabs.get(msg.tabId);
@@ -398,22 +508,45 @@ chrome.runtime.onMessageExternal.addListener((msg,sender,reply)=>{
       });
     }
     if(msg?.type==="adminSync"){
-      if(!trustedAdminVault(sender)||!validOrigins(msg.origins))return fail("Ongeldige synchronisatie.");
+      if(!trustedAdminVault(sender)||sender.tab.incognito||!validOrigins(msg.origins))return fail("Ongeldige synchronisatie.");
       return serialized(async()=>{
         if(!Array.isArray((await chrome.storage.local.get(knownKey))[knownKey]))return fail("Koppel de extensie eerst.");
+        if(msg.ownerId!==undefined)return acceptMetadata(msg.origins,msg.ownerId,msg.snapshotAt);
+        // Older Admin builds retain the manual compatibility path.
         return updateOrigins(msg.origins);
       });
     }
     let r = await pending(msg?.nonce);
     // Browser navigation can outrun tabs.create resolution. Wait for the
     // exact browser-issued ID, never trust an ID supplied by the page.
-    if(r?.fromAgent&&r.bridgeTab==null&&msg.type==="hello"){
+    if((r?.fromAgent||r?.autoSync)&&r.bridgeTab==null&&msg.type==="hello"){
       for(let i=0;i<10&&r?.bridgeTab==null;i++){
         await new Promise(resolve=>setTimeout(resolve,50));
         r=await pending(msg.nonce);
       }
     }
     if (!isBridge(sender,r)) return fail("Ongeldige of verlopen koppeling.");
+    if(r.autoSync){
+      // A metadata-only job has no fill, save, grant or credential route.
+      return serialized(async()=>{
+        const live=await pending(msg.nonce);
+        if(!live?.autoSync||!isBridge(sender,live)||live.ownerId!==await autoSyncOwner()||live.agentId!==await pairedAgent())return fail("Automatische synchronisatie niet toegestaan.");
+        if(msg.type==="hello"){
+          await chrome.storage.session.set({[pendingPrefix+msg.nonce]:{...live,bridgeReached:true}});
+          return {ok:true,mode:"sync",origin:null,autoSync:true,ownerId:live.ownerId,delegation:null};
+        }
+        if(!["autoSyncResult","autoSyncFailure","cancel"].includes(msg.type))return fail("Alleen websitegegevens mogen worden gesynchroniseerd.");
+        let result={ok:true};
+        if(msg.type==="autoSyncResult"){
+          if(msg.ownerId!==live.ownerId||!Number.isSafeInteger(msg.snapshotAt)||msg.snapshotAt<live.startedAt)return fail("Verkeerde synchronisatiesessie.");
+          result=await acceptMetadata(msg.origins,msg.ownerId,msg.snapshotAt);
+        }else await setSyncState({state:"session_required"});
+        await chrome.storage.session.remove(pendingPrefix+msg.nonce);
+        const j=await syncJob();
+        if(j?.nonce===msg.nonce)await closeSyncJob(j);
+        return result;
+      });
+    }
     if (msg.type === "hello"){
       if(r.grant)return serialized(async()=>{
         const live=await pending(msg.nonce);
@@ -439,11 +572,15 @@ chrome.runtime.onMessageExternal.addListener((msg,sender,reply)=>{
       if (msg.type === "syncResult" && r.mode === "sync") {
         if (!Array.isArray(msg.origins) || msg.origins.length > 1000 || msg.origins.some(x=>originOf(x)!==x)) return fail("Ongeldige domeinlijst.");
         await chrome.storage.session.remove(pendingPrefix+msg.nonce);
-        return serialized(()=>updateOrigins(msg.origins));
+        return serialized(()=>msg.ownerId!==undefined?acceptMetadata(msg.origins,msg.ownerId,msg.snapshotAt,{manual:true}):updateOrigins(msg.origins));
       }
       if(msg.type==="saveResult"&&r.mode==="save"&&msg.origin===r.origin){
         await chrome.storage.session.remove(pendingPrefix+msg.nonce);
-        return serialized(async()=>updateOrigins([...new Set([...(await known()),r.origin])]));
+        return serialized(async()=>{
+          if(msg.ownerId!==undefined&&validOrigins(msg.origins)&&msg.origins.includes(r.origin))
+            return acceptMetadata(msg.origins,msg.ownerId,msg.snapshotAt);
+          return updateOrigins([...new Set([...(await known()),r.origin])]);
+        });
       }
       if(r.grant){
         if(msg.type!=="delegatedSealedResult")return fail("Gebruik uitsluitend de versleutelde centrale inlogroute.");
@@ -496,9 +633,12 @@ async function restoreRecognition(){
   for(const p of patterns){if(await chrome.permissions.contains({origins:[p]})){granted=true;break;}}
   if(state[enabledKey]||granted)await enableRecognition();
 }
-chrome.runtime.onInstalled.addListener(()=>{void serialized(restoreRecognition).catch(()=>{});});
-chrome.runtime.onStartup.addListener(()=>{void serialized(restoreRecognition).catch(()=>{});});
+const restoreAndSchedule=async()=>{await restoreRecognition();await reconcileSyncAlarm();};
+chrome.runtime.onInstalled.addListener(()=>{void serialized(restoreAndSchedule).catch(()=>{});});
+chrome.runtime.onStartup.addListener(()=>{void serialized(restoreAndSchedule).catch(()=>{});});
+chrome.alarms?.onAlarm.addListener(a=>{if(a.name===syncAlarm)void serialized(runAutoSync).catch(()=>{});});
+if(chrome.alarms?.get)void serialized(reconcileSyncAlarm).catch(()=>{});
 // Reconcile after ordinary browser permission changes. Never request a
 // permission here. A revocation does not cause a replacement grant.
-chrome.permissions.onAdded?.addListener(()=>{void serialized(restoreRecognition).catch(()=>{});});
-chrome.permissions.onRemoved?.addListener(()=>{void serialized(restoreRecognition).catch(()=>{});});
+chrome.permissions.onAdded?.addListener(()=>{void serialized(restoreAndSchedule).catch(()=>{});});
+chrome.permissions.onRemoved?.addListener(()=>{void serialized(restoreAndSchedule).catch(()=>{});});

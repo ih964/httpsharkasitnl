@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Harkas Password Manager",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Veilig inloggen, wachtwoorden genereren en accounts beheren in Harkas Admin.",
   "minimum_chrome_version": "106",
   "permissions": [
     "activeTab",
     "scripting",
-    "storage"
+    "storage",
+    "alarms"
   ],
   "optional_host_permissions": [
     "https://*/*"

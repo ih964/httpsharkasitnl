@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { accountForEnrollment, prepareNewAccount, activateNewAccount, newAccountPreferenceKey } from "@/lib/new-account-delegation.js";
 import { inspectDelegationEntry, reviewedWebsite } from "@/lib/delegation-diagnostics.js";
+import { collectVaultOrigins, syncVaultOrigins, createOriginSyncQueue } from "@/lib/vault-origin-sync.js";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -19,17 +20,6 @@ import { Search, Plus, Eye, EyeOff, Copy, Pencil, Trash2, ShieldAlert, Wand2, Ex
 
 import { originOf } from "../../../browser-extension/security.js";
 import AdminDelegations from "./AdminDelegations";
-
-// This page is already protected by the passwords module. Share origins only;
-// the extension refuses unsolicited sync until the user has explicitly linked it.
-function syncExtensionDomains(items: {website_url: string | null}[]) {
-  if(location.origin !== "https://www.harkasit.nl" || location.pathname !== "/admin/wachtwoorden" || window.top !== window) return;
-  const runtime=(window as any).chrome?.runtime;
-  if(!runtime?.sendMessage) return;
-  const origins=[...new Set(items.map(item=>originOf(item.website_url)).filter(Boolean))];
-  if(origins.length>1000) return;
-  try { runtime.sendMessage("gfklpaehpogdijpdbgfpbgeoaghkbdki",{type:"adminSync",origins},()=>{void runtime.lastError;}); } catch {}
-}
 
 type EnrollmentAccount = {accountId:string;ownerId:string;title:string;origin:string;revision:string};
 type EnrollmentIntent = {account:EnrollmentAccount;notBefore:number;deadline:number};
@@ -63,15 +53,11 @@ async function sessionOwner(){
   return error?null:data.session?.user.id||null;
 }
 async function currentOrigins(){
-  const origins=new Set<string>();
-  for(let offset=0;offset<10000;offset+=250){
-    const {data,error}=await supabase.from("password_vault").select("id,website_url").order("id").range(offset,offset+249);
+  return collectVaultOrigins(async (start:number,end:number)=>{
+    const {data,error}=await supabase.from("password_vault").select("id,website_url").order("id").range(start,end);
     if(error)throw Error("Websites konden niet worden gesynchroniseerd.");
-    for(const row of data||[]){const origin=originOf(row.website_url);if(origin)origins.add(origin);}
-    if(origins.size>1000)throw Error("Te veel websites voor deze versie.");
-    if(!data||data.length<250)return [...origins];
-  }
-  throw Error("Te veel accounts om veilig te synchroniseren.");
+    return data;
+  });
 }
 interface VaultItem {
   id: string;
@@ -145,8 +131,11 @@ type CopyLabel = "Gebruikersnaam" | "Wachtwoord";
 type ManualCopy = { label: CopyLabel; value: string; visible: boolean };
 
 const AdminPasswords = () => {
-  const {session,isAdmin}=useAuth();
+  const {session,isAdmin,canAccess,isLoading:authLoading}=useAuth();
   const ownerId=session?.user.id;
+  const syncAllowed=!!session&&canAccess("passwords");
+  const syncNow=useRef<()=>void>(()=>{});
+  const [originSyncText,setOriginSyncText]=useState("");
   const [preferAgent,setPreferAgent]=useState(false),[requestAgent,setRequestAgent]=useState(false);
   const [enrollment,setEnrollment]=useState<EnrollmentIntent|null>(null),[enrollmentMessageText,setEnrollmentMessageText]=useState("");
   const [enrollmentError,setEnrollmentError]=useState(false),[delegationRefresh,setDelegationRefresh]=useState(0);
@@ -183,12 +172,35 @@ const AdminPasswords = () => {
       toast({ title: "Fout bij laden", description: error.message, variant: "destructive" });
     } else {
       setItems((data ?? []) as VaultItem[]);
-      if(sync)syncExtensionDomains((data ?? []) as VaultItem[]);
+      if(sync)syncNow.current();
     }
     setLoading(false);
   };
 
   useEffect(() => { load(); }, []);
+  // Changes saved on this page synchronize immediately. Changes made in other
+  // tabs/devices are picked up while the authenticated page is in use.
+  useEffect(()=>{
+    setOriginSyncText("");
+    if(authLoading||!syncAllowed||!ownerId||
+       location.origin!=="https://www.harkasit.nl"||location.pathname!=="/admin/wachtwoorden"||window.top!==window)return;
+    const controller=new AbortController();
+    const queue=createOriginSyncQueue(async()=>{
+      const result=await syncVaultOrigins({ownerId,currentOwner:sessionOwner,readOrigins:currentOrigins,send:enrollmentMessage,signal:controller.signal});
+      if(!controller.signal.aborted&&result.state!=="stopped")setOriginSyncText("Websiteherkenning automatisch bijgewerkt · "+result.count+" HTTPS-websites");
+    },()=>{
+      if(!controller.signal.aborted)setOriginSyncText("Automatische websiteherkenning wacht op een gekoppelde Password Manager of netwerkverbinding.");
+    });
+    const run=()=>{void queue.request();};
+    const visible=()=>{if(document.visibilityState==="visible")run();};
+    syncNow.current=run;
+    window.addEventListener("focus",visible);
+    window.addEventListener("online",run);
+    document.addEventListener("visibilitychange",visible);
+    const interval=window.setInterval(visible,60000);
+    run();
+    return ()=>{controller.abort();queue.stop();syncNow.current=()=>{};window.clearInterval(interval);window.removeEventListener("focus",visible);window.removeEventListener("online",run);document.removeEventListener("visibilitychange",visible);};
+  },[ownerId,syncAllowed,authLoading]);
   useEffect(()=>{
     setPreferAgent(false);setRequestAgent(false);setEnrollment(null);setEnrollmentMessageText("");
     setWebsiteReview(null);setWebsiteDraft("");setWebsiteConfirmed(false);
@@ -429,8 +441,8 @@ const AdminPasswords = () => {
           }catch(e){if(!controller.signal.aborted){setEnrollmentError(true);setEnrollmentMessageText("Account opgeslagen. "+(e instanceof Error?e.message:"Machtiging niet aangevraagd."));}}
         }
       }
-      // The enrollment path already synchronized a freshly paginated domain list.
-      try{await load(!enroll);}catch{toast({title:"Account opgeslagen",description:"Vernieuw de pagina om de kluis bij te werken."});}
+      // Even if optional enrollment was cancelled or failed, refresh recognition metadata.
+      try{await load();}catch{toast({title:"Account opgeslagen",description:"Vernieuw de pagina om de kluis bij te werken."});}
     } catch (e: any) {
       toast({ title: "Opslaan mislukt", description: e.message, variant: "destructive" });
     } finally {saveRef.current=false;setSaving(false);}
@@ -456,6 +468,7 @@ const AdminPasswords = () => {
           {enrollment&&<Button size="sm" variant="outline" onClick={()=>{enrollmentController.current?.abort();setEnrollment(null);setEnrollmentError(false);setEnrollmentMessageText("Automatische registratie gestopt. Een reeds verleende machtiging kan in het machtigingenbeheer worden ingetrokken.");setDelegationRefresh(x=>x+1);}}>Automatische registratie stoppen</Button>}
         </AlertDescription>
       </Alert>}
+      {originSyncText&&<p className="text-sm text-muted-foreground" role="status">{originSyncText}. Accountmachtigingen worden apart gecontroleerd.</p>}
       <AdminDelegations items={items} refreshKey={delegationRefresh} itemsLoading={loading} onReviewWebsite={openWebsiteReview} />
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <div>
