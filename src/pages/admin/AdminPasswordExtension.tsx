@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { originOf } from "../../../browser-extension/security.js";
+import { collectVaultOrigins } from "@/lib/vault-origin-sync.js";
 import { generatePassword } from "../../../browser-extension/generator.js";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -10,7 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ShieldCheck } from "lucide-react";
 
 type Delegation = {id:string;accountId:string;ownerId:string;origin:string;revision:string};
-type RequestInfo = { mode: "fill" | "sync" | "save"; origin: string | null; compact?: boolean; delegation?: Delegation | null };
+type RequestInfo = { mode: "fill" | "sync" | "save"; origin: string | null; compact?: boolean; delegation?: Delegation | null; autoSync?:boolean; ownerId?:string };
 type Entry = { id: string; title: string; website_url: string | null; username: string | null; updated_at?: string };
 
 function send(message: Record<string, unknown>): Promise<any> {
@@ -36,6 +37,9 @@ export default function AdminPasswordExtension() {
   const [request, setRequest] = useState<RequestInfo | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [syncOrigins,setSyncOrigins]=useState<string[]>([]);
+  const syncSnapshotAt=useRef(0);
+  const syncStarted=useRef(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState("");
@@ -54,7 +58,7 @@ export default function AdminPasswordExtension() {
     send({ type: "hello" }).then(r => {
       if (!live) return;
       if (r.mode !== "sync" && (!["fill","save"].includes(r.mode) || originOf(r.origin) !== r.origin)) throw new Error("Ongeldige koppeling.");
-      setRequest({ mode: r.mode, origin: r.origin, compact: !!r.compact, delegation: r.delegation || null });
+      setRequest({ mode: r.mode, origin: r.origin, compact: !!r.compact, delegation: r.delegation || null, autoSync:r.autoSync===true,ownerId:r.ownerId });
       if(r.mode === "save") setSaveTitle(new URL(r.origin).hostname);
     }).catch(e => { if (live) setError(e.message); });
     return () => { live = false; };
@@ -62,10 +66,17 @@ export default function AdminPasswordExtension() {
 
   useEffect(() => {
     let live = true;
-    setEntries([]); setLoaded(false);
+    setEntries([]); setLoaded(false); setSyncOrigins([]);
     if (!request || isLoading || !allowed) return;
     (async () => {
       if(request.delegation){if(live)setLoaded(true);return;}
+      if(request.mode==="sync"){
+        if(request.autoSync&&session?.user.id!==request.ownerId)return;
+        const startedAt=Date.now();
+        const origins=await readOrigins();
+        if(live){syncSnapshotAt.current=startedAt;setSyncOrigins(origins);setLoaded(true);}
+        return;
+      }
       // Only non-secret metadata; never load ciphertext or notes for the extension.
       const all: Entry[] = [];
       for (let offset = 0; offset < 10000; offset += 250) {
@@ -83,11 +94,37 @@ export default function AdminPasswordExtension() {
     return () => { live = false; };
   }, [request, allowed, isLoading, session?.user?.id]);
 
-  const origins = [...new Set(entries.map(e => originOf(e.website_url)).filter(Boolean))] as string[];
+  async function readOrigins(){
+    return collectVaultOrigins(async(start:number,end:number)=>{
+      const {data,error}=await supabase.from("password_vault").select("id,website_url").order("id").range(start,end);
+      if(error)throw Error("Websitegegevens laden mislukt.");
+      return data;
+    });
+  }
+  async function currentOwner(){
+    const {data,error}=await supabase.auth.getSession();
+    return error?null:data.session?.user.id||null;
+  }
+  const origins=syncOrigins;
+  useEffect(()=>{
+    if(!request?.autoSync||request.mode!=="sync"||isLoading||syncStarted.current||done)return;
+    if(allowed&&session?.user.id===request.ownerId&&!loaded&&!error)return;
+    syncStarted.current=true;
+    void (async()=>{
+      try{
+        if(!allowed||session?.user.id!==request.ownerId||!loaded||await currentOwner()!==request.ownerId)throw Error("Geldige sessie vereist.");
+        await send({type:"autoSyncResult",origins:syncOrigins,ownerId:request.ownerId,snapshotAt:syncSnapshotAt.current});
+        setDone(true);
+      }catch{
+        setError("Automatische synchronisatie wacht op een geldige koppeling of sessie.");
+        await send({type:"autoSyncFailure"}).catch(()=>{});
+      }
+    })();
+  },[request,allowed,session?.user.id,isLoading,loaded,error,done,syncOrigins]);
   async function sync() {
     if (!request || request.mode !== "sync" || !allowed || busy || !loaded) return;
     setBusy(true); setError("");
-    try { await send({ type: "syncResult", origins }); setDone(true); }
+    try { const ownerId=session?.user.id;if(!ownerId||await currentOwner()!==ownerId)throw Error("De sessie is gewijzigd.");await send({ type: "syncResult", origins,ownerId,snapshotAt:syncSnapshotAt.current }); setDone(true); }
     catch (e: any) { setError(e.message); } finally { setBusy(false); }
   }
   async function fill(entry: Entry, delegated=false) {
@@ -179,8 +216,13 @@ export default function AdminPasswordExtension() {
       }
       committed=true;
       setSavePassword("");setShowPassword(false);
-      try {await send({type:"saveResult",origin:request.origin});setSaveNotice("Website gekoppeld. Geef zo nodig via de extensie toestemming voor nieuwe websites.");}
-      catch {setSaveNotice("Account opgeslagen. Synchroniseer de websites opnieuw als de herkenning ontbreekt.");}
+      try {
+        const ownerId=session?.user.id,snapshotAt=Date.now();
+        const allOrigins=await readOrigins();
+        if(!ownerId||await currentOwner()!==ownerId)throw Error("De sessie is gewijzigd.");
+        await send({type:"saveResult",origin:request.origin,origins:allOrigins,ownerId,snapshotAt});
+        setSaveNotice("Websitegegevens automatisch bijgewerkt. Bestaande browsertoestemmingen blijven van toepassing.");
+      }catch {setSaveNotice("Account opgeslagen. De automatische synchronisatie probeert de websitegegevens bij een geldige sessie opnieuw bij te werken.");}
       setDone(true);
     }catch(e:any){setError(committed?"Account opgeslagen; controleer de synchronisatie.":(e?.message||"Opslaan mislukt."));}
     finally{writing.current=false;setBusy(false);}
@@ -196,7 +238,7 @@ export default function AdminPasswordExtension() {
          !session ? <div className="space-y-3"><p>Log eerst in via Harkas Admin en open daarna de extensie opnieuw.</p><a className="underline text-primary" href="/admin/login" target="_blank" rel="noreferrer">Harkas Admin openen</a></div> :
          !allowed ? <p role="alert">Je hebt geen toegang tot de wachtwoordenmodule.</p> :
          !loaded ? <p>Accounts laden…</p> :
-         request.mode === "sync" ? <><p>Deel alleen de {origins.length} unieke HTTPS-websites met deze browser. Er worden geen gebruikersnamen, wachtwoorden of sessietokens opgeslagen door de extensie.</p><Button disabled={busy} onClick={sync}>Websiteherkenning toestaan</Button></> :
+         request.mode === "sync" ? request.autoSync ? <p role="status">Websitegegevens automatisch synchroniseren. Er worden geen inlogmachtigingen gewijzigd.</p> : <><p>Deel alleen de {origins.length} unieke HTTPS-websites met deze browser. Er worden geen gebruikersnamen, wachtwoorden of sessietokens opgeslagen door de extensie.</p><Button disabled={busy} onClick={sync}>Websiteherkenning toestaan</Button></> :
          request.mode === "save" ? <div className="space-y-3">
            <p>Account beheren voor:</p><p className="font-mono break-all font-semibold">{request.origin}</p>
            <p className="text-sm text-muted-foreground">Voer het wachtwoord hier zelf in nadat je het account hebt aangemaakt of gewijzigd. De extensie leest geen ingevoerde wachtwoorden van websites uit.</p>
