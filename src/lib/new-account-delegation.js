@@ -40,11 +40,11 @@ export async function activateNewAccount({account,send,central,sessionOwner,notB
     const p=r.proof;
     // The existing server verifies the signature, exact account, owner, profile
     // and freshness independently. Never accept a different proof from a UI.
-    if(!p||p.op!=="register"||p.grantId!==g.id||p.accountId!==g.accountId||p.ownerId!==g.ownerId||
+    if(!p||!["register","register_account"].includes(p.op)||p.grantId!==g.id||p.accountId!==g.accountId||p.ownerId!==g.ownerId||
       p.profileId!==g.profileId||p.origin!==g.origin||p.revision!==g.revision)
       throw Error("Het machtigingsbewijs komt niet overeen met het nieuwe account.");
     await assertCurrent();
-    const enrolled=await central({action:"register",proof:p});
+    const enrolled=await central({action:p.op,proof:p});
     if(!enrolled.ok||enrolled.grantId!==g.id||enrolled.profileId!==g.profileId)
       throw Error("De centrale registratie is niet bevestigd.");
   }
@@ -61,7 +61,7 @@ export async function prepareNewAccount({account,origins,send,sessionOwner,signa
   if(signal?.aborted||await sessionOwner()!==account.ownerId)throw Error("De beheerderssessie is gewijzigd.");
   const state=await send({type:"adminDelegationList",ownerId:account.ownerId});
   if(!state.paired||state.bulkDelegations!==true)throw Error("Herlaad Harkas Password Manager 1.5.1 of hoger en koppel de Work Agent.");
-  if((state.grants||[]).some(g=>g.origin===account.origin))throw Error("Voor deze website bestaat al een machtiging. Kies het gewenste account in het machtigingenbeheer; er is niets vervangen.");
+  if((state.grants||[]).some(g=>state.multiAccountDelegations===true?g.accountId===account.accountId:g.origin===account.origin))throw Error("Dit account is al gemachtigd of de extensie ondersteunt nog geen meerdere accounts op dezelfde website. Er is niets vervangen.");
   const all=[...new Set(origins)];
   if(!all.includes(account.origin)||all.length>1000)throw Error("De nieuwe website is niet gesynchroniseerd.");
   await send({type:"adminSync",origins:all});

@@ -172,3 +172,29 @@ assert.equal((await send(internal,{type:"revokeDelegation",grantId:firstId},mana
 assert.equal(local.data[GRANTS_KEY].length,1);
 assert.equal(local.data[GRANTS_KEY][0].origin,secondOrigin);
 console.log("Bulk worker integration: trusted one-time group confirmation, denial, atomic permission check, replay protection, signed individual activation and selective revocation passed.");
+
+// Explicitly confirm two distinct accounts on the same HTTPS origin.
+await send(internal,{type:"revokeAllDelegations"},manage);
+const sameSite={...account,accountId:crypto.randomUUID(),title:"Synthetic alternate same site"};
+const shared=await send(external,{type:"adminProposeDelegationGroup",accounts:[account,sameSite]},vault);
+assert.equal(shared.ok,true);
+const sharedProposal=Object.values(session.data[PROPOSALS_KEY]).find(x=>x.kind==="group");
+const sharedUi={id,url:"chrome-extension://"+id+"/permissions.html#proposal="+sharedProposal.id,tab:{id:sharedProposal.tabId,incognito:false},frameId:0};
+assert.deepEqual(await send(internal,{type:"approveDelegationGroup",proposalId:sharedProposal.id},sharedUi),{ok:true,count:2});
+assert.equal(local.data[GRANTS_KEY].length,2);
+assert.ok(local.data[GRANTS_KEY].every(g=>g.requiresAccountChoice));
+for(const [index,g] of local.data[GRANTS_KEY].entries()){
+ const result=await send(external,{type:"adminRegistrationProof",grantId:g.id,ownerId:owner},vault);
+ assert.ok(result.ok&&validProof(result.proof));assert.equal(result.proof.op,"register_account");
+ assert.equal(result.proof.accountId,g.accountId);assert.ok(await verifyProof(result.proof,result.proof.signKey));
+ assert.equal((await send(external,{type:"adminMarkRegistered",grantId:g.id,ownerId:owner,profileId:g.profileId},vault)).ok,true);
+ const ambiguous=await send(external,request,companion);
+ assert.equal(ambiguous.approvalRequired,true,"even one registered and one pending must not auto-fill");
+ assert.equal((await send(external,{type:"hello",nonce:ambiguous.requestId},bridge(ambiguous))).delegation,null);
+ await send(external,{type:"cancel",nonce:ambiguous.requestId},bridge(ambiguous));
+}
+assert.equal((await send(internal,{type:"revokeDelegation",grantId:local.data[GRANTS_KEY][0].id},manage)).ok,true);
+const remaining=await send(external,request,companion);
+assert.equal(remaining.approvalRequired,true,"revocation must not silently choose another account");
+await send(external,{type:"cancel",nonce:remaining.requestId},bridge(remaining));
+console.log("Shared-origin group: both accounts registered individually; automatic selection denied, including partial activation and selective revocation.");

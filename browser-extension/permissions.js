@@ -17,13 +17,13 @@ async function refresh(){
   if(current){
     const accounts=current.kind==="group"?current.accounts:[current];
     $("account").textContent=accounts.length+" account(s) in dit browserprofiel";
-    for(const a of accounts){const item=document.createElement("li");item.textContent=a.title+" — "+a.origin;list.append(item);}
+    for(const a of accounts){const item=document.createElement("li");item.textContent=a.title+" — "+a.origin+" — account "+a.accountId.slice(-8);list.append(item);}
     $("approve").textContent="Toestaan voor "+accounts.length+" account(s) (90 dagen)";
   }
   const container=$("grants");container.replaceChildren();
   for(const g of r.grants){
     const row=document.createElement("section"),label=document.createElement("p"),button=document.createElement("button");
-    label.textContent=g.title+" — "+g.origin+" — "+(g.centralRegistered?"geldig tot "+new Date(g.expiresAt).toLocaleDateString("nl-NL"):"wacht op centrale activering in Harkas Admin");
+    label.textContent=g.title+" — "+g.origin+" — "+(g.requiresAccountChoice?"accountkeuze bij inloggen — ":"")+(g.centralRegistered?"geldig tot "+new Date(g.expiresAt).toLocaleDateString("nl-NL"):"wacht op centrale activering in Harkas Admin");
     button.textContent="Intrekken";button.className="secondary";
     button.addEventListener("click",async event=>{
       if(!event.isTrusted)return;

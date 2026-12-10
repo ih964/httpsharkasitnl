@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createGroupProposal,confirmGroupProposal,validateAccounts,groupFits,appendGroup,selectUnambiguous,toggleAccount,activateGroup } from "../browser-extension/bulk-delegations.js";
+import { createGroupProposal,confirmGroupProposal,validateAccounts,groupFits,appendGroup,selectUnambiguous,selectAllAccounts,renewablePending,toggleAccount,activateGroup } from "../browser-extension/bulk-delegations.js";
+import { selectGrant,matchesGrant } from "../browser-extension/delegation-store.js";
 const ownerId=crypto.randomUUID(),agent="a".repeat(32),profile=crypto.randomUUID(),now=Date.now();
 const account=(n,origin="https://site"+n+".example.test")=>({accountId:crypto.randomUUID(),ownerId,title:"Synthetic "+n,origin,revision:"2026-12-01T10:00:00+00:00"});
 const a=account(1),b=account(2),c=account(3,a.origin);
@@ -15,7 +16,7 @@ test("group contains only explicit accounts; one confirmation, independent scope
  assert.equal("password" in next[0],false);
 });
 test("reject empty, excessive, duplicates, mixed owners, protected origins and wildcard",()=>{
- for(const bad of [[],[a,a],[a,c],[a,{...b,accountId:a.accountId}],[a,{...b,ownerId:crypto.randomUUID()}],[{...a,origin:"https://*.example.test"}],[{...a,origin:"https://www.harkasit.nl"}],[{...a,origin:"http://example.test"}],Array.from({length:201},(_,i)=>account(i))]){
+ for(const bad of [[],[a,a],[a,{...b,accountId:a.accountId}],[a,{...b,ownerId:crypto.randomUUID()}],[{...a,origin:"https://*.example.test"}],[{...a,origin:"https://www.harkasit.nl"}],[{...a,origin:"http://example.test"}],Array.from({length:201},(_,i)=>account(i))]){
   assert.equal(validateAccounts(bad),null);
   assert.equal(createGroupProposal(bad,agent,now),null);
  }
@@ -24,7 +25,7 @@ test("group rejects expired proposals, wrong pairing and malformed grant ids",()
  const p=createGroupProposal([a,b],agent,now);
  assert.equal(confirmGroupProposal(p,"b".repeat(32),now+1),null);
  assert.equal(confirmGroupProposal(p,agent,now+120000),null);
- assert.equal(confirmGroupProposal({...p,accounts:[a,c]},agent,now+1),null);
+ assert.equal(confirmGroupProposal({...p,accounts:[a,a]},agent,now+1),null);
  assert.equal(confirmGroupProposal(p,agent,now+1,()=>p.id),null);
 });
 test("bulk does not overwrite existing grant or exceed profile cap",()=>{
@@ -54,4 +55,36 @@ test("partial failure stops new registrations; no hidden retries",async()=>{
  const r=await activateGroup(items,async x=>{calls.push(x.id);if(x.id==="1")throw Error("Fresh owner authentication required");},()=>{},1);
  assert.deepEqual(r.completed,["0"]);assert.deepEqual(r.failed.map(x=>x.id),["1"]);
  assert.deepEqual(r.remaining,["2","3","4","5","6"]);assert.deepEqual(calls,["0","1"]);
+});
+
+test("select all includes distinct accounts on the same origin; no automatic choice on ambiguity",()=>{
+ assert.deepEqual(selectAllAccounts([a,b,c]),[a.accountId,b.accountId,c.accountId]);
+ assert.deepEqual(toggleAccount([a.accountId],c,[a,b,c],2,true),[a.accountId,c.accountId]);
+ const group=confirmGroupProposal(createGroupProposal([a,b,c],agent,now),agent,now+1);
+ const records=appendGroup([],group,profile,now+1);
+ assert.equal(records.length,3);
+ assert.ok(records.filter(x=>x.origin===a.origin).every(x=>x.requiresAccountChoice));
+ assert.equal(selectGrant(records,a.origin,agent,now+1),null);
+ assert.equal(selectGrant(records,b.origin,agent,now+1)?.accountId,b.accountId);
+ const after=records.filter(x=>x.accountId!==c.accountId);
+ assert.equal(selectGrant(after,a.origin,agent,now+1),null,"do not silently switch accounts after revocation");
+});
+test("additional same-origin approval invalidates an already-bound automatic request",()=>{
+ const one=appendGroup([],confirmGroupProposal(createGroupProposal([a],agent,now),agent,now+1),profile,now+1);
+ const bound=one[0];
+ assert.ok(matchesGrant(one,bound,agent,now+1));
+ const all=appendGroup(one,confirmGroupProposal(createGroupProposal([c],agent,now),agent,now+2),profile,now+2);
+ assert.equal(all.length,2);
+ assert.equal(matchesGrant(all,bound,agent,now+2),false);
+});
+test("stale unregistered approvals can be explicitly renewed without removing other accounts",()=>{
+ const prior=appendGroup([],confirmGroupProposal(createGroupProposal([a,b],agent,now-700001),agent,now-700000),profile,now-700000);
+ assert.ok(renewablePending(prior[0],now));assert.equal(renewablePending({...prior[0],centralRegistered:true},now),false);
+ assert.deepEqual(selectAllAccounts([{...a,renewable:true},b,c],1),[a.accountId,b.accountId]);
+ assert.deepEqual(toggleAccount([], {...a,renewable:true},[{...a,renewable:true},b],0,true),[a.accountId]);
+ assert.ok(groupFits(prior,[a,c],now));
+ const renewed=appendGroup(prior,confirmGroupProposal(createGroupProposal([a,c],agent,now),agent,now+1),profile,now+1);
+ assert.equal(renewed.length,3);assert.equal(renewed.filter(g=>g.accountId===a.accountId).length,1);
+ assert.equal(renewed.find(g=>g.accountId===b.accountId)?.id,prior[1].id);
+ assert.equal(groupFits([{...prior[0],centralRegistered:true}],[a],now),false);
 });

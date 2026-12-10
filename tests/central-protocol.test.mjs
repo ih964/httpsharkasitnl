@@ -42,3 +42,10 @@ test("credential envelope only opens in the intended profile and exact request",
  await assert.rejects(openCredentials(fill,wrong.privateKey,envelope));
  await assert.rejects(openCredentials(fill,enc.privateKey,{...envelope,data:envelope.data.slice(0,-8)+"AAAAAAAA"}));
 });
+
+test("new registration op is signed independently from legacy registration",async()=>{
+ const multi=await signed({...reg,op:"register_account"});
+ assert.ok(validProof(multi,now));assert.ok(await verifyProof(multi,signKey));
+ assert.equal(await verifyProof({...multi,op:"register"},signKey),false);
+ assert.equal(await verifyProof({...reg,op:"register_account"},signKey),false);
+});
