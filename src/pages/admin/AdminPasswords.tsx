@@ -20,6 +20,7 @@ import { Search, Plus, Eye, EyeOff, Copy, Pencil, Trash2, ShieldAlert, Wand2, Ex
 
 import { originOf } from "../../../browser-extension/security.js";
 import AdminDelegations from "./AdminDelegations";
+import { useRegistrationIdentity } from "@/components/admin/DelegationIdentity";
 
 type EnrollmentAccount = {accountId:string;ownerId:string;title:string;origin:string;revision:string};
 type EnrollmentIntent = {account:EnrollmentAccount;notBefore:number;deadline:number};
@@ -136,9 +137,11 @@ const AdminPasswords = () => {
   const syncAllowed=!!session&&canAccess("passwords");
   const syncNow=useRef<()=>void>(()=>{});
   const [originSyncText,setOriginSyncText]=useState("");
+  const [section,setSection]=useState<"vault"|"agent">("vault");
   const [preferAgent,setPreferAgent]=useState(false),[requestAgent,setRequestAgent]=useState(false);
   const [enrollment,setEnrollment]=useState<EnrollmentIntent|null>(null),[enrollmentMessageText,setEnrollmentMessageText]=useState("");
   const [enrollmentError,setEnrollmentError]=useState(false),[delegationRefresh,setDelegationRefresh]=useState(0);
+  const enrollmentIdentity=useRegistrationIdentity(message=>{setEnrollmentError(true);setEnrollmentMessageText("Account opgeslagen. "+message);});
   const saveRef=useRef(false),enrollmentController=useRef<AbortController|null>(null);
   const [items, setItems] = useState<VaultItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -432,12 +435,14 @@ const AdminPasswords = () => {
         else{
           const controller=new AbortController();enrollmentController.current=controller;
           try{
-            const origins=await currentOrigins();
-            const timing=await prepareNewAccount({account,origins,send:enrollmentMessage,sessionOwner,signal:controller.signal});
-            if(!controller.signal.aborted){
-              setEnrollment({account,...timing});
-              setEnrollmentMessageText("Bevestig dit nieuwe account één keer in Password Manager. De centrale activering volgt automatisch.");
-            }
+            await enrollmentIdentity.ensure(async()=>{
+              const origins=await currentOrigins();
+              const timing=await prepareNewAccount({account,origins,send:enrollmentMessage,sessionOwner,signal:controller.signal});
+              if(!controller.signal.aborted){
+                setEnrollment({account,...timing});
+                setEnrollmentMessageText("Bevestig dit nieuwe account één keer in Password Manager. De centrale activering volgt automatisch.");
+              }
+            });
           }catch(e){if(!controller.signal.aborted){setEnrollmentError(true);setEnrollmentMessageText("Account opgeslagen. "+(e instanceof Error?e.message:"Machtiging niet aangevraagd."));}}
         }
       }
@@ -462,6 +467,11 @@ const AdminPasswords = () => {
 
   return (
     <div className="space-y-6">
+      <div className="flex flex-wrap gap-2 border-b pb-3" role="tablist" aria-label="Wachtwoordbeheer">
+        <Button id="vault-tab" role="tab" aria-selected={section==="vault"} aria-controls="vault-panel" variant={section==="vault"?"default":"outline"} onClick={()=>{setSection("vault");}}>Wachtwoorden</Button>
+        {isAdmin&&<Button id="agent-tab" role="tab" aria-selected={section==="agent"} aria-controls="agent-panel" variant={section==="agent"?"default":"outline"} onClick={()=>{setRevealed({});setManualCopy(null);setSection("agent");}}>Work Agent</Button>}
+      </div>
+      {enrollmentIdentity.dialog}
       {enrollmentMessageText&&<Alert variant={enrollmentError?"destructive":"default"}>
         <AlertTitle>Nieuw account – Work Agent</AlertTitle>
         <AlertDescription className="space-y-2"><p role="status">{enrollmentMessageText}</p>
@@ -469,7 +479,10 @@ const AdminPasswords = () => {
         </AlertDescription>
       </Alert>}
       {originSyncText&&<p className="text-sm text-muted-foreground" role="status">{originSyncText}. Accountmachtigingen worden apart gecontroleerd.</p>}
-      <AdminDelegations items={items} refreshKey={delegationRefresh} itemsLoading={loading} onReviewWebsite={openWebsiteReview} />
+      {isAdmin&&<section id="agent-panel" role="tabpanel" aria-labelledby="agent-tab" hidden={section!=="agent"}>
+        <AdminDelegations items={items} refreshKey={delegationRefresh} itemsLoading={loading} onReviewWebsite={openWebsiteReview} />
+      </section>}
+      <section id="vault-panel" role="tabpanel" aria-labelledby="vault-tab" hidden={isAdmin&&section!=="vault"} className="space-y-6">
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-3xl font-heading font-bold">Wachtwoorden</h1>
@@ -566,6 +579,7 @@ const AdminPasswords = () => {
           )}
         </CardContent>
       </Card>
+      </section>
 
       <Dialog open={manualCopy !== null} onOpenChange={(open) => { if (!open) setManualCopy(null); }}>
         <DialogContent className="max-w-md">

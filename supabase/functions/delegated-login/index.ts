@@ -30,9 +30,16 @@ Deno.serve(async(req:Request)=>{
     if(claimsRes.error||userRes.error||!uuid(owner)||!uuid(session)||userRes.data?.user?.id!==owner||claims?.is_anonymous===true)return error(401,"auth_required");
     const check=await admin.rpc("harkas_delegation_session",{p_owner:owner,p_session:session});
     if(check.error||check.data?.valid!==true)return error(403,"admin_session_required");
-    if(check.data.hasMfa===true&&claims?.aal!=="aal2")return error(403,"mfa_required");
     const raw=await req.text();if(raw.length>16000)return error(413,"request_too_large");
     const body=JSON.parse(raw);
+    // Readiness only; the verified session and admin role above are mandatory.
+    // This does not register, renew or release anything.
+    if(body.action==="registration_readiness"){
+      const hasMfa=check.data.hasMfa===true;
+      const ready=recentOwnerAuth(claims,hasMfa);
+      return res({ownerId:owner,ready,method:ready?"ready":hasMfa?"mfa":"password"});
+    }
+    if(check.data.hasMfa===true&&claims?.aal!=="aal2")return error(403,"mfa_required");
     if(body.action==="list"){
       const result=await admin.from("harkas_login_delegations").select(publicColumns).eq("owner_id",owner).order("created_at",{ascending:false}).limit(1000);
       if(result.error)return error(503,"unavailable");
