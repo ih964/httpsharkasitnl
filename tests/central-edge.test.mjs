@@ -70,3 +70,19 @@ test("account-specific registration uses new service-only RPC; old signed op can
  const bad=await request({action:"register_account",proof:{...p,accountId:crypto.randomUUID()}});
  assert.equal(bad.status,403);
 });
+
+test("readiness requires real admin session and reports password versus configured MFA without granting anything",async()=>{
+ reset();
+ assert.equal((await request({action:"registration_readiness"},null)).status,401);
+ state.valid=false;assert.equal((await request({action:"registration_readiness"})).status,403);
+ state.valid=true;state.claims.amr=[{method:"password",timestamp:Math.floor(now/1000)-301}];
+ let r=await request({action:"registration_readiness"});assert.equal(r.status,200);assert.equal(r.body.ready,false);assert.equal(r.body.method,"password");assert.equal(r.body.ownerId,owner);
+ state.claims.amr=[{method:"password",timestamp:Math.floor(now/1000)}];
+ r=await request({action:"registration_readiness"});assert.equal(r.body.ready,true);assert.equal(r.body.method,"ready");
+ state.hasMfa=true;state.claims.aal="aal1";
+ r=await request({action:"registration_readiness"});assert.equal(r.status,200);assert.equal(r.body.ready,false);assert.equal(r.body.method,"mfa");
+ assert.equal((await request({action:"list"})).status,403,"MFA requirement remains for actual protected operations");
+ state.claims.aal="aal2";state.claims.amr.push({method:"totp",timestamp:Math.floor(now/1000)});
+ r=await request({action:"registration_readiness"});assert.equal(r.body.ready,true);
+ assert.equal(state.registerCalls,0);assert.equal(state.consumeCalls,0);
+});
