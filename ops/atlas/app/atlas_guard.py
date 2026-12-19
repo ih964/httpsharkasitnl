@@ -2,6 +2,7 @@
 import fcntl, shutil, time
 from pathlib import Path
 
+PAUSE_C=95
 STATE=Path.home()/'.cache'/'atlasclips'/'cooldown'
 
 def cpu_temp():
@@ -22,7 +23,7 @@ def sample():
 
 def evaluate(t,ram,disk,now):
     STATE.parent.mkdir(exist_ok=True,parents=True,mode=0o700)
-    hot=t is None or t>=78
+    hot=t is None or t>=PAUSE_C
     with STATE.open('a+') as f:
         fcntl.flock(f,fcntl.LOCK_EX)
         f.seek(0)
@@ -46,4 +47,4 @@ def evaluate(t,ram,disk,now):
             'Minder dan 6 GB schijfruimte.' if disk<6 else
             'Minder dan 2 GB RAM beschikbaar.' if ram<2 else
             'CPU warm. Nieuwe verwerkingen wachten tot onder 70 °C.' if t>=70 else '')
-    return dict(reason=reason,temperature=t,available=round(ram,2),pause=since is not None or disk<6 or ram<2,ai=not reason and ram>=9)
+    return dict(pause_at=PAUSE_C,reason=reason,temperature=t,available=round(ram,2),pause=since is not None or disk<6 or ram<2,ai=not reason and ram>=9)

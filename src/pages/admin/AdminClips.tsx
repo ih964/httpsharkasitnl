@@ -876,7 +876,7 @@ export default function AdminClips() {
           <>
             <section>
               <h2>Dell Latitude 3500</h2>
-              {data.guard && <p>AI-beveiliging · {data.guard.reason || "Actief"} · Start onder 70 °C · Montagepauze vanaf 78 °C · Vrijgave onder 62 °C na 60 seconden · Minimaal 6 GB schijfruimte en 9 GB beschikbaar RAM voor AI.</p>}
+              {data.guard && <p>AI-beveiliging · {data.guard.reason || "Actief"} · Start onder 70 °C · Montagepauze vanaf {data.guard.pause_at ?? 78} °C · Vrijgave onder 62 °C na 60 seconden · Minimaal 6 GB schijfruimte en 9 GB beschikbaar RAM voor AI.</p>}
               <Stats
                 items={[
                   ["Werkgeheugen", data.ram + " / " + data.total + " GB"],

@@ -13,8 +13,9 @@ class GuardTests(unittest.TestCase):
     def test_hot(self):
         assert g.evaluate(69,10,7,0)['ai']
         assert not g.evaluate(70,10,7,1)['ai']
-        assert not g.evaluate(77,10,7,2)['pause']
-        assert g.evaluate(78,10,7,3)['pause']
+        assert not g.evaluate(78,10,7,2)['pause']
+        assert not g.evaluate(94.9,10,7,2)['pause']
+        assert g.evaluate(95,10,7,3)['pause']
         assert g.evaluate(60,10,7,4)['pause']
         assert g.evaluate(62,10,7,63)['pause']
         assert g.evaluate(61,10,7,64)['pause']
