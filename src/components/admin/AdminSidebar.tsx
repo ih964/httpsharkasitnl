@@ -144,9 +144,9 @@ const AdminSidebar = ({ preferences, updatePreferences, resetPreferences, canPer
           asChild tooltip={item.title} isActive={isActive}
           className={cn("h-10 min-w-0 flex-1 gap-2.5 rounded-lg text-sidebar-foreground/75 transition-colors hover:text-sidebar-foreground", isActive && "bg-primary/15 text-sky-400 ring-1 ring-inset ring-primary/20 hover:bg-primary/20 hover:text-sky-400")}
         >
-          <NavLink to={item.url} end={item.url === "/admin"} aria-label={item.title} onClick={finishNavigation}>
+          <NavLink to={item.url} target={item.id === "ai_clips" ? "_blank" : undefined} rel={item.id === "ai_clips" ? "noopener noreferrer" : undefined} end={item.url === "/admin"} aria-label={item.title} onClick={finishNavigation}>
             <Icon className="h-4 w-4" aria-hidden="true" />
-            {!collapsed && <span>{item.title}</span>}
+            {!collapsed && <span>{item.title}{item.id === "ai_clips" && <span aria-hidden="true"> ↗</span>}</span>}
           </NavLink>
         </SidebarMenuButton>
         {!collapsed && pinnable && (

@@ -1,5 +1,6 @@
 .ac-panel {
-  max-width: 1180px;
+  width: 100%; min-height: 100dvh;
+  background: hsl(var(--background)); color: hsl(var(--foreground));
   margin: auto;
   padding: clamp(14px, 3vw, 34px);
   font-size: 14px;
@@ -152,12 +153,12 @@
 }
 .ac-editor {
   display: grid;
-  grid-template-columns: minmax(0, 320px) 1fr;
+  grid-template-columns: minmax(0, clamp(300px, 30vw, 480px)) minmax(0,1fr);
   gap: 20px;
 }
 .ac-editor video {
   width: 100%;
-  max-height: 540px;
+  max-height: 75dvh;
   border-radius: 12px;
   background: black;
 }
@@ -179,3 +180,6 @@
     max-width: 100%;
   }
 }
+.ac-player { min-height: 180px; }
+.ac-loading { display:grid; place-content:center; text-align:center; min-height:clamp(220px,48vh,640px); border-radius:12px; background:#101923; color:#f8fafc; padding:24px; }
+.ac-panel:fullscreen { overflow:auto; }

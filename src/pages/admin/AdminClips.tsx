@@ -57,6 +57,60 @@ function Stats({ items }: { items: [string, string | number][] }) {
     </div>
   );
 }
+function StudioVideo({clip,cid,online,jobs}:{clip:any,cid:string,online:boolean,jobs:any[]}) {
+  const box=useRef<HTMLDivElement>(null);
+  const [visible,show]=useState(false),[url,setUrl]=useState(""),[error,fail]=useState(""),[attempt,retry]=useState(0);
+  const [waiting,setWaiting]=useState(""),[progress,report]=useState("");
+  const id=clip.id, updated=clip.updated;
+  const job=jobs.find(j=>j.id===waiting);
+  const cached=jobs.find(j=>j.action==="preview" && j.state==="klaar" && j.result?.clip===id && j.result?.cidPreview===cid && j.result?.updated===updated && Date.now()-Date.parse(j.created)<20*60000);
+  useEffect(()=>{
+    if(typeof IntersectionObserver==="undefined") {show(true);return}
+    const obs=new IntersectionObserver(entries=>show(entries.some(x=>x.isIntersecting)));
+    if(box.current) obs.observe(box.current);
+    return ()=>obs.disconnect();
+  },[]);
+  useEffect(()=>{
+    if(!visible||!online||url||waiting||error) return;
+    let alive=true;
+    const timer=setTimeout(async()=>{
+      try{
+        const key=(!attempt && cached?.id) || await rpc("submit",{action:"preview",args:{cid,id,updated}});
+        if(alive)setWaiting(key);
+      }catch(e:any){if(alive)fail(e.message)}
+    },160);
+    return ()=>{alive=false;clearTimeout(timer)};
+  },[visible,online,url,waiting,error,attempt,cid,id,updated,cached?.id]);
+  useEffect(()=>{
+    if(!waiting||url||error)return;
+    let alive=true;
+    const timer=setTimeout(()=>{if(alive)fail("Laden duurt te lang.")},300000);
+    async function read(){
+      if(!job || ["wacht","bezig"].includes(job.state))return;
+      try{
+        if(job.state!=="klaar")throw new Error(job.result?.message||job.state);
+        const chunks:ArrayBuffer[]=[];
+        for(let i=0;i<job.result.parts;i++){
+          const part=await rpc("part",{id:waiting,idx:i});
+          if(!alive)return;
+          if(!part)throw new Error("Voorbeeld verlopen.");
+          chunks.push(Uint8Array.from(atob(part),x=>x.charCodeAt(0)).buffer as ArrayBuffer);
+          report(Math.round((i+1)*100/job.result.parts)+"%");
+        }
+        const blob=new Blob(chunks,{type:"video/mp4"});
+        if(blob.size!==job.result.size)throw new Error("Onvolledige video");
+        if(alive)setUrl(URL.createObjectURL(blob));
+      }catch(e:any){if(alive)fail(e.message)}
+    }
+    void read();
+    return ()=>{alive=false;clearTimeout(timer)};
+  },[waiting,job?.state,url,error]);
+  useEffect(()=>()=>{if(url)URL.revokeObjectURL(url)},[url]);
+  return <div ref={box} className="ac-player">{error ? <><p role="alert">{error}</p><button type="button" onClick={()=>{fail("");setUrl("");setWaiting("");report("");retry(x=>x+1)}}>Opnieuw laden</button></> :
+    url ? <><video controls playsInline preload="auto" src={url} onError={()=>fail("Video kan niet afspelen.")}/><a href={url} download={"Atlas-"+id+".mp4"}>Download MP4</a></> :
+    <div role="status" className="ac-loading">{online?"Video laden… "+progress:"Wachten op de 3500"}</div>}</div>
+}
+
 export default function AdminClips() {
   const [tab, T] = useState(0),
     [s, S] = useState<any>(),
@@ -64,8 +118,7 @@ export default function AdminClips() {
     [error, E] = useState(""),
     [msg, M] = useState(""),
     [busy, B] = useState(false);
-  const [video, V] = useState({ key: "", url: "" }),
-    [waiting, W] = useState<any>();
+  const [waiting,W]=useState<any>();
   const lock = useRef(false);
   async function reload() {
     if (lock.current) return;
@@ -87,12 +140,6 @@ export default function AdminClips() {
     }, 6000);
     return () => clearInterval(i);
   }, []);
-  useEffect(
-    () => () => {
-      if (video.url) URL.revokeObjectURL(video.url);
-    },
-    [video.url],
-  );
   const data = s?.data || {},
     list: any[] = data.campaigns || [],
     jobs: any[] = s?.jobs || [],
@@ -112,23 +159,6 @@ export default function AdminClips() {
       try {
         if (job.state !== "klaar")
           throw new Error(job.result?.message || job.state);
-        if (job.action === "preview") {
-          const chunks: Uint8Array[] = [];
-          for (let i = 0; i < job.result.parts; i++) {
-            const part = await rpc("part", { id: job.id, idx: i });
-            if (!alive) return;
-            if (!part)
-              throw new Error("Voorbeeld verlopen. Haal de video opnieuw op.");
-            chunks.push(Uint8Array.from(atob(part), (x) => x.charCodeAt(0)));
-          }
-          const blob = new Blob(
-            chunks.map((x) => x.buffer as ArrayBuffer),
-            { type: "video/mp4" },
-          );
-          if (blob.size !== job.result.size)
-            throw new Error("Onvolledige video");
-          V({ key: waiting.key, url: URL.createObjectURL(blob) });
-        }
         if (job.result?.cid) {
           C(job.result.cid);
           T(1);
@@ -274,6 +304,7 @@ export default function AdminClips() {
                     : "Online"}
           </span>{" "}
           <button onClick={reload}>Vernieuwen</button>
+          {document.fullscreenEnabled && <button onClick={async (e)=>{try{if(document.fullscreenElement) await document.exitFullscreen();else await e.currentTarget.closest("main")?.requestFullscreen()}catch{M("Gebruik F11 voor volledig scherm.")}}}>Volledig scherm</button>}
         </div>
       </header>
       <nav>
@@ -288,6 +319,7 @@ export default function AdminClips() {
           {error || data.error || msg}
         </p>
       )}
+      {data.guard?.reason && <p role="status" className="ac-msg">{data.guard.reason}</p>}
       {s && !s.online && (
         <p>
           Laatste bekende gegevens. Opdrachten zijn tijdelijk uitgeschakeld.
@@ -633,33 +665,7 @@ export default function AdminClips() {
                 <p>{e.error || e.status}</p>
                 {e.status === "klaar" && (
                   <div className="ac-editor">
-                    <div>
-                      {video.key === e.id + "-" + e.updated ? (
-                        <>
-                          <video controls playsInline src={video.url} />
-                          <a
-                            href={video.url}
-                            download={"Atlas-" + e.id + ".mp4"}
-                          >
-                            Download MP4
-                          </a>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            className="primary"
-                            disabled={!!waiting}
-                            onClick={() => send("preview", ref(e))}
-                          >
-                            Video ophalen
-                          </button>
-                          <p>
-                            De video blijft 30 minuten beschikbaar in de
-                            beveiligde overdracht. Maximaal 96 MB.
-                          </p>
-                        </>
-                      )}
-                    </div>
+                    <StudioVideo key={c.id+"-"+e.id+"-"+e.updated} clip={e} cid={c.id} online={!!s?.online && !data.error && !error} jobs={jobs}/>
                     <form
                       onSubmit={(ev) => {
                         ev.preventDefault();
@@ -870,6 +876,7 @@ export default function AdminClips() {
           <>
             <section>
               <h2>Dell Latitude 3500</h2>
+              {data.guard && <p>AI-beveiliging · {data.guard.reason || "Actief"} · Start onder 70 °C · Montagepauze vanaf 78 °C · Vrijgave onder 62 °C na 60 seconden · Minimaal 6 GB schijfruimte en 9 GB beschikbaar RAM voor AI.</p>}
               <Stats
                 items={[
                   ["Werkgeheugen", data.ram + " / " + data.total + " GB"],

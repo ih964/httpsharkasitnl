@@ -1,4 +1,5 @@
 """Outbound Harkas Admin bridge. Run as the Atlas user, never root."""
+import threading
 import base64, json, os, re, shutil, subprocess, time, sys
 from pathlib import Path
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
@@ -19,12 +20,27 @@ def rpc(op,**p):
     return call(DB,dict(secret=(ROOT/'device.key').read_text().strip(),op=op,p=p),
                 headers={'apikey':(ROOT/'public.key').read_text().strip()})
 def fields(x,keys):return {k:x.get(k) for k in keys.split()}
-def temp():
-    return max(int(p.read_text()) for p in Path('/sys/class/thermal').glob('thermal_zone*/temp'))/1000
+sys.path.insert(0,str(ROOT.parent/'source'))
+from app import atlas_guard as guard
+def temp():return guard.cpu_temp()
+def pause_unsafe(state):
+    if not state['pause']:return
+    for g in call(API+'campaigns',timeout=4)['groups']:
+        for row in g['rows']:
+            cid=row['id']
+            for task in detail(cid)['tasks']:
+                if task['status'] in ('wacht','bezig'):
+                    call(API+'campaigns/'+cid+'/tasks/'+task['id']+'/pauze',{},timeout=4)
+                    print('resource pause',flush=True)
+def watchdog():
+    while True:
+        try:pause_unsafe(guard.sample())
+        except Exception as exc:print('watchdog',type(exc).__name__,flush=True)
+        time.sleep(3)
 def stats():
     m={line.split(':')[0]:int(line.split()[1]) for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith(('MemAvailable:','MemTotal:'))}
     disk=shutil.disk_usage('/')
-    return dict(temperature=temp(),ram=round((m['MemTotal']-m['MemAvailable'])/1048576,1),total=round(m['MemTotal']/1048576,1),
+    return dict(guard=guard.sample(),temperature=temp(),ram=round((m['MemTotal']-m['MemAvailable'])/1048576,1),total=round(m['MemTotal']/1048576,1),
                 free=round(disk.free/2**30,1),disk=round(disk.total/2**30,1),load=round(os.getloadavg()[0],2),
                 cpu=os.cpu_count(),fan=[int(p.read_text()) for p in Path('/sys/class/hwmon').glob('hwmon*/fan*_input')])
 def detail(cid):
@@ -37,7 +53,7 @@ def persist(m):
     tmp.write_text(json.dumps(m))
     tmp.replace(ROOT/'modes.json')
 def automate(s):
-    if s.get('error') or s['temperature']>=70 or s['free']<6:return
+    if s.get('error') or s.get('guard',{}).get('reason') or s.get('temperature') is None or s['temperature']>=70 or s['free']<6:return
     modes=config()
     if any(t['status'] in ['wacht','bezig','gepauzeerd'] for c in s['campaigns'] for t in c['tasks']):return
     for c in s['campaigns']:
@@ -127,8 +143,10 @@ def execute(j):
         check(x is not None,'Niet in deze campagne')
         if group in ('edits','exports'):check(x['updated']==b.get('updated'),'Versie gewijzigd. Vernieuw eerst.')
         return x
-    if a in ('generate','edit','source','brief','plan'):
-        check(temp()<75 and shutil.disk_usage('/').free>5*2**30,'Te warm of onvoldoende schijfruimte')
+    if a in ('generate','edit','source','brief','plan','hervat','opnieuw_mislukt'):
+        state=guard.sample()
+        check(not state['reason'],state['reason'])
+        if a in ('generate','plan'):check(state['ai'],'Minimaal 9 GB RAM beschikbaar voor AI vereist')
     if a=='mode':
         rules=config()
         check(b.get('mode') in ['hand','semi','auto'],'Onbekende stand')
@@ -148,7 +166,7 @@ def execute(j):
             while chunk:=r.read(393216):
                 rpc('part',id=j['id'],idx=n,data=base64.b64encode(chunk).decode())
                 n+=1
-        return dict(message='Video klaar',parts=n,size=size)
+        return dict(message='Video klaar',parts=n,size=size,clip=e['id'],updated=e['updated'],cidPreview=cid)
     if a=='plan':
         sys.path.insert(0,str(ROOT.parent/'source'))
         from app.ollama_adapter import generate
@@ -208,6 +226,7 @@ def execute(j):
     return {'message':'Verwerkt door Atlas'}
 def main():
     os.chdir(ROOT)
+    threading.Thread(target=watchdog,daemon=True).start()
     last=0
     while True:
         try:

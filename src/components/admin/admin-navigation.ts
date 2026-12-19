@@ -38,7 +38,7 @@ export const NAVIGATION_ITEMS: readonly NavigationItem[] = [
   { id: "mail", title: "Mail & Hosting", url: "/admin/snelle-toegang", group: "websites", adminOnly: true, keywords: ["mailbox", "mailboxen", "e-mail", "email", "plesk", "cloud86", "snelle toegang"] },
   { id: "domains", title: "Domeinen", url: "/admin/domeinen", group: "websites", module: "domains", keywords: ["domein", "domeinnaam", "domeinnamen", "dns"] },
   { id: "passwords", title: "Wachtwoorden", url: "/admin/wachtwoorden", group: "websites", module: "passwords", keywords: ["wachtwoord", "kluis", "inloggen", "beveiliging", "logins"] },
-  { id: "ai_clips", title: "AI Clips", url: "/admin/ai-clips", group: "websites", adminOnly: true, keywords: ["atlas", "video", "montage", "campagnes", "3500"] },
+  { id: "ai_clips", title: "AI Clips", url: "/admin/ai-clips", group: "start", adminOnly: true, keywords: ["atlas", "video", "montage", "campagnes", "3500"] },
   { id: "demos", title: "Demo’s", url: "/admin/demos", group: "websites", adminOnly: true, keywords: ["demo", "voorbeelden", "presentaties"] },
   { id: "tankprijzen", title: "Tankprijzen", url: "/admin/tankprijzen", group: "onderweg", module: "tankprijzen", keywords: ["tanken", "brandstof", "benzine", "diesel"] },
   { id: "parkeren", title: "Parkeren", url: "/admin/parkeren", group: "onderweg", module: "parkeren", keywords: ["parkeerplaats", "parkeergarage", "auto"] },
