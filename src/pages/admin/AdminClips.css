@@ -1,0 +1,181 @@
+.ac-panel {
+  max-width: 1180px;
+  margin: auto;
+  padding: clamp(14px, 3vw, 34px);
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  --ac-border: hsl(var(--border));
+}
+.ac-panel header,
+.ac-panel .ac-row,
+.ac-panel form,
+.ac-panel nav,
+.ac-panel label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ac-panel header,
+.ac-panel .ac-row {
+  justify-content: space-between;
+}
+.ac-panel h1 {
+  font-size: 30px;
+  font-weight: 750;
+  letter-spacing: -0.04em;
+}
+.ac-panel h2 {
+  font-size: 18px;
+  font-weight: 650;
+  margin-bottom: 12px;
+}
+.ac-panel h3,
+.ac-panel summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.ac-panel small,
+.ac-panel p {
+  color: hsl(var(--muted-foreground));
+  font-size: 13px;
+  margin: 6px 0;
+}
+.ac-panel header small {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+}
+.ac-panel section,
+.ac-stats > div {
+  border: 1px solid var(--ac-border);
+  border-radius: 16px;
+  background: hsl(var(--card));
+  padding: 20px;
+  margin-top: 16px;
+}
+.ac-panel fieldset {
+  min-width: 0;
+}
+.ac-panel .ac-row {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--ac-border);
+}
+.ac-panel button,
+.ac-panel input,
+.ac-panel textarea,
+.ac-panel select,
+.ac-panel a {
+  font: inherit;
+  border: 1px solid var(--ac-border);
+  padding: 9px 13px;
+  border-radius: 9px;
+  background: hsl(var(--background));
+  max-width: 100%;
+  margin: 3px 2px;
+}
+.ac-panel button,
+.ac-panel a {
+  font-weight: 550;
+  display: inline-block;
+  cursor: pointer;
+}
+.ac-panel button:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+.ac-panel button:hover:enabled,
+.ac-panel a:hover {
+  background: hsl(var(--muted));
+}
+.ac-panel nav {
+  margin: 22px 0 12px;
+  gap: 4px;
+  overflow: auto;
+  flex-wrap: nowrap;
+  border-bottom: 1px solid var(--ac-border);
+  padding-bottom: 10px;
+}
+.ac-panel nav button {
+  border: 0;
+  white-space: nowrap;
+}
+.ac-panel button.primary,
+.ac-panel nav [aria-pressed="true"] {
+  background: #123d42;
+  color: white;
+}
+.ac-panel .ac-live,
+.ac-panel .ac-off {
+  border-radius: 24px;
+  padding: 6px 12px;
+  font-weight: 600;
+  font-size: 12px;
+  background: #d4f7ea;
+  color: #07563f;
+}
+.ac-panel .ac-off {
+  background: #ffefd6;
+  color: #89400c;
+}
+.ac-panel .ac-msg {
+  padding: 14px;
+  background: hsl(var(--muted));
+  color: inherit;
+  border-radius: 12px;
+  white-space: pre-wrap;
+}
+.ac-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(158px, 100%), 1fr));
+  gap: 12px;
+}
+.ac-stats strong {
+  display: block;
+  font-size: 22px;
+  letter-spacing: -0.03em;
+}
+.ac-panel form {
+  margin-top: 14px;
+}
+.ac-panel input:not([type="checkbox"]) {
+  flex: 1;
+  min-width: 120px;
+}
+.ac-panel input[type="number"] {
+  width: 90px;
+}
+.ac-panel textarea {
+  width: 100%;
+  min-height: 110px;
+}
+.ac-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 320px) 1fr;
+  gap: 20px;
+}
+.ac-editor video {
+  width: 100%;
+  max-height: 540px;
+  border-radius: 12px;
+  background: black;
+}
+.ac-editor label,
+.ac-editor h3 {
+  width: 100%;
+}
+.ac-panel progress {
+  accent-color: #0a8374;
+}
+@media (max-width: 720px) {
+  .ac-editor {
+    grid-template-columns: 1fr;
+  }
+  .ac-panel section {
+    padding: 14px;
+  }
+  .ac-panel label {
+    max-width: 100%;
+  }
+}

@@ -12,7 +12,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  ArrowDown, ArrowUp, Calculator, Car, Check, ChevronDown, Clock, FilePenLine,
+  ArrowDown, ArrowUp, Clapperboard, Calculator, Car, Check, ChevronDown, Clock, FilePenLine,
   FileText, FolderOpen, Fuel, Globe, GripVertical, History, KeyRound, LayoutDashboard,
   LifeBuoy, LogOut, Mail, PanelLeftClose, PanelLeftOpen, Presentation, ReceiptText,
   RotateCcw, Search, Settings, SlidersHorizontal, Star, UserCog, Users, Wallet, X,
@@ -25,7 +25,7 @@ import {
 
 const itemIcons: Record<string, LucideIcon> = {
   dashboard: LayoutDashboard, documents: FolderOpen, word_editor: FilePenLine,
-  pdf_editor: FilePenLine, demos: Presentation, invoices: FileText, quotes: FilePenLine,
+  ai_clips: Clapperboard, pdf_editor: FilePenLine, demos: Presentation, invoices: FileText, quotes: FilePenLine,
   factuur_maker: ReceiptText, customers: Users, tickets: LifeBuoy, mail: Mail,
   domains: Globe, time_entries: Clock, passwords: KeyRound, tankprijzen: Fuel,
   parkeren: Car, btw_overzicht: Calculator, users: UserCog, settings: Settings,

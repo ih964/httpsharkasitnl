@@ -1,0 +1,867 @@
+import { useEffect, useRef, useState } from "react";
+import { portalSupabase } from "@/integrations/supabase/client";
+import "./AdminClips.css";
+
+const tabs = [
+  "Overzicht",
+  "Campagnes",
+  "Studio",
+  "Publicatie",
+  "Inkomsten",
+  "Opdrachten",
+  "Server",
+];
+const money = (n: number) =>
+  new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" }).format(
+    (n || 0) / 100,
+  );
+const date = (v: string) =>
+  v ? new Date(v).toLocaleString("nl-NL") : "Nog geen contact";
+const names: Record<string, string> = {
+  status: "Verbinding testen",
+  preview: "Video ophalen",
+  create: "Nieuwe campagne",
+  brief: "Briefing inlezen",
+  confirm: "Regels bevestigen",
+  destinations: "Kanalen kiezen",
+  source: "Bron ophalen",
+  generate: "Monteren",
+  pauze: "Pauzeren",
+  hervat: "Hervatten",
+  stop: "Stoppen",
+  opnieuw_mislukt: "Opnieuw proberen",
+  edit: "Montage aanpassen",
+  check: "Controleren",
+  caption: "Beschrijving opslaan",
+  approve: "Goedkeuren",
+  schedule: "Inplannen",
+  metrics: "Views opslaan",
+  backup: "Databaseback-up",
+  plan: "AI-advies",
+  mode: "Automatisering",
+};
+async function rpc(op: string, p: object = {}) {
+  const { data, error } = await portalSupabase.rpc("clips_admin", { op, p });
+  if (error) throw new Error(error.message);
+  return data;
+}
+function Stats({ items }: { items: [string, string | number][] }) {
+  return (
+    <div className="ac-stats">
+      {items.map(([name, value]) => (
+        <div key={name}>
+          <small>{name}</small>
+          <strong>{value}</strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+export default function AdminClips() {
+  const [tab, T] = useState(0),
+    [s, S] = useState<any>(),
+    [cid, C] = useState(""),
+    [error, E] = useState(""),
+    [msg, M] = useState(""),
+    [busy, B] = useState(false);
+  const [video, V] = useState({ key: "", url: "" }),
+    [waiting, W] = useState<any>();
+  const lock = useRef(false);
+  async function reload() {
+    if (lock.current) return;
+    lock.current = true;
+    try {
+      const a = await rpc("status");
+      S(a);
+      E("");
+    } catch (e: any) {
+      E(e.message);
+    } finally {
+      lock.current = false;
+    }
+  }
+  useEffect(() => {
+    reload();
+    const i = setInterval(() => {
+      if (!document.hidden) reload();
+    }, 6000);
+    return () => clearInterval(i);
+  }, []);
+  useEffect(
+    () => () => {
+      if (video.url) URL.revokeObjectURL(video.url);
+    },
+    [video.url],
+  );
+  const data = s?.data || {},
+    list: any[] = data.campaigns || [],
+    jobs: any[] = s?.jobs || [],
+    c = list.find((x) => x.id === cid) || (!cid ? list[0] : undefined);
+  const edits = list.flatMap((k) => k.edits),
+    tasks = list.flatMap((k) =>
+      k.tasks.map((t: any) => ({ ...t, cid: k.id, name: k.name })),
+    );
+  const active = tasks.filter((t) =>
+    ["bezig", "wacht", "gepauzeerd"].includes(t.status),
+  );
+  const job = jobs.find((j) => j.id === waiting?.id);
+  useEffect(() => {
+    if (!job || ["wacht", "bezig"].includes(job.state)) return;
+    let alive = true;
+    async function finish() {
+      try {
+        if (job.state !== "klaar")
+          throw new Error(job.result?.message || job.state);
+        if (job.action === "preview") {
+          const chunks: Uint8Array[] = [];
+          for (let i = 0; i < job.result.parts; i++) {
+            const part = await rpc("part", { id: job.id, idx: i });
+            if (!alive) return;
+            if (!part)
+              throw new Error("Voorbeeld verlopen. Haal de video opnieuw op.");
+            chunks.push(Uint8Array.from(atob(part), (x) => x.charCodeAt(0)));
+          }
+          const blob = new Blob(
+            chunks.map((x) => x.buffer as ArrayBuffer),
+            { type: "video/mp4" },
+          );
+          if (blob.size !== job.result.size)
+            throw new Error("Onvolledige video");
+          V({ key: waiting.key, url: URL.createObjectURL(blob) });
+        }
+        if (job.result?.cid) {
+          C(job.result.cid);
+          T(1);
+        }
+        M(job.result?.message || "Klaar");
+      } catch (e: any) {
+        if (alive) M(e.message);
+      } finally {
+        if (alive) W(undefined);
+      }
+    }
+    finish();
+    return () => {
+      alive = false;
+    };
+  }, [job?.id, job?.state]);
+  async function send(action: string, args: any = {}, confirm?: string) {
+    if (busy || !s?.online || (confirm && !window.confirm(confirm))) return;
+    B(true);
+    try {
+      const id = await rpc("submit", { action, args: { cid: c?.id, ...args } });
+      W({ id, key: args.id + "-" + args.updated });
+      M(names[action] + " aangevraagd");
+      await reload();
+    } catch (e: any) {
+      M(e.message);
+    } finally {
+      B(false);
+    }
+  }
+  function review(x: any) {
+    const r = jobs.find((j) => j.result?.ref === x.id)?.result;
+    if (!r) return null;
+    return (
+      <div>
+        <p>{r.message}</p>
+        {Object.keys(r.review || {}).length > 0 && !x.approved && (
+          <button
+            onClick={() =>
+              send(
+                "confirm",
+                { ...ref(x), review: r.review },
+                "Bevestig alleen als je alle punten zelf hebt gecontroleerd.\\n" +
+                  Object.values(r.review).join("\\n"),
+              )
+            }
+          >
+            Controlepunten bevestigen
+          </button>
+        )}
+      </div>
+    );
+  }
+  const select = (k: any, t: number) => {
+    C(k.id);
+    T(t);
+  };
+  const disabled = busy || !s?.online || !!error;
+  const ref = (x: any) => ({ id: x.id, updated: x.updated });
+  const taskRow = (t: any) => (
+    <div className="ac-row" key={t.id}>
+      <div>
+        <b>{t.name}</b> · {t.kind} · {t.status}
+        <p>{t.error || t.detail}</p>
+        <progress value={Number(t.progress) || 0} max={1} />
+      </div>
+      <div>
+        {(["bezig", "wacht"].includes(t.status)
+          ? ["pauze", "stop"]
+          : t.status === "gepauzeerd"
+            ? ["hervat", "stop"]
+            : t.status === "fout"
+              ? ["opnieuw_mislukt"]
+              : []
+        ).map((a) => (
+          <button
+            key={a}
+            onClick={() =>
+              send(
+                a,
+                { cid: t.cid, id: t.id },
+                a === "stop" ? "Deze taak stoppen?" : undefined,
+              )
+            }
+          >
+            {names[a]}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+  return (
+    <main className="ac-panel">
+      <header>
+        <div>
+          <small>HARKAS IT / MEDIA</small>
+          <h1>AI Clips</h1>
+          <p>Dell 3500 · {date(s?.seen)}</p>
+        </div>
+        <div>
+          <span
+            className={
+              s?.online && !error && !data.error ? "ac-live" : "ac-off"
+            }
+          >
+            {!s
+              ? "Verbinden…"
+              : error
+                ? "Onbereikbaar"
+                : !s.online
+                  ? "Offline"
+                  : data.error
+                    ? "Atlas offline"
+                    : "Online"}
+          </span>{" "}
+          <button onClick={reload}>Vernieuwen</button>
+        </div>
+      </header>
+      <nav>
+        {tabs.map((x, i) => (
+          <button key={x} aria-pressed={tab === i} onClick={() => T(i)}>
+            {x}
+          </button>
+        ))}
+      </nav>
+      {(error || data.error || msg) && (
+        <p role="status" className="ac-msg">
+          {error || data.error || msg}
+        </p>
+      )}
+      {s && !s.online && (
+        <p>
+          Laatste bekende gegevens. Opdrachten zijn tijdelijk uitgeschakeld.
+        </p>
+      )}
+      {[1, 2, 3].includes(tab) && (
+        <div className="ac-row">
+          <label>
+            Campagne{" "}
+            <select value={c?.id || ""} onChange={(e) => C(e.target.value)}>
+              <option value="" disabled>
+                Kies campagne
+              </option>
+              {list.map((k) => (
+                <option key={k.id} value={k.id}>
+                  {k.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {c?.demo && <b>Demo · publiceren uitgeschakeld</b>}
+        </div>
+      )}
+      <fieldset disabled={disabled}>
+        {tab === 0 && (
+          <>
+            <Stats
+              items={[
+                ["Actieve campagnes", list.length],
+                [
+                  "Clips gereed",
+                  edits.filter((e) => e.status === "klaar").length,
+                ],
+                ["Open taken", active.length],
+                [
+                  "Temperatuur",
+                  data.temperature != null ? data.temperature + " °C" : "—",
+                ],
+              ]}
+            />
+            <section>
+              <h2>Nu op de 3500</h2>
+              {active.length ? (
+                active.map(taskRow)
+              ) : (
+                <p>Geen lopende montages.</p>
+              )}
+            </section>
+            <section>
+              <h2>Campagnes</h2>
+              {list.map((k) => (
+                <div className="ac-row" key={k.id}>
+                  <div>
+                    <small>
+                      {k.provider} {k.demo ? "· demo" : ""}
+                    </small>
+                    <h3>{k.name}</h3>
+                    <p>
+                      {k.next.label} · {k.edits.length} clips
+                    </p>
+                  </div>
+                  <div>
+                    <button onClick={() => select(k, 1)}>Beheren</button>
+                    <button className="primary" onClick={() => select(k, 2)}>
+                      Open Studio
+                    </button>
+                  </div>
+                </div>
+              ))}
+              <button onClick={() => T(1)}>+ Campagne toevoegen</button>
+            </section>
+          </>
+        )}
+        {tab === 1 && (
+          <>
+            <section>
+              <details open={!list.length}>
+                <summary>+ Nieuwe campagne</summary>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    send(
+                      "create",
+                      Object.fromEntries(new FormData(e.currentTarget)),
+                    );
+                  }}
+                >
+                  <input required name="name" placeholder="Campagnenaam" />
+                  <select name="provider">
+                    <option value="cliphub">ClipHub</option>
+                    <option value="cliparmy">Clip Army</option>
+                    <option value="clippers">Clippers</option>
+                  </select>
+                  <button>Aanmaken</button>
+                </form>
+              </details>
+            </section>
+            {c && (
+              <div key={c.id}>
+                <section>
+                  <h2>{c.name}</h2>
+                  <p>{c.next.hint}</p>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      send(
+                        "brief",
+                        Object.fromEntries(new FormData(e.currentTarget)),
+                      );
+                    }}
+                  >
+                    <textarea
+                      required
+                      name="text"
+                      placeholder="Plak de briefing en de voorwaarden van de campagne"
+                    />
+                    <button>Briefing inlezen</button>
+                  </form>
+                  {c.rules.map((r: string, i: number) => (
+                    <p key={i}>• {r}</p>
+                  ))}
+                  {c.rules.length > 0 && (
+                    <button
+                      disabled={c.confirmed}
+                      onClick={() =>
+                        send(
+                          "confirm",
+                          { rules: c.rules },
+                          "Heb je de actuele regels gecontroleerd?",
+                        )
+                      }
+                    >
+                      {c.confirmed ? "Regels bevestigd" : "Regels bevestigen"}
+                    </button>
+                  )}
+                  <form
+                    key={c.dest.chosen.join()}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      send("destinations", {
+                        platforms: new FormData(e.currentTarget).getAll(
+                          "channel",
+                        ),
+                      });
+                    }}
+                  >
+                    {c.dest.allowed.map((x: string) => (
+                      <label key={x}>
+                        <input
+                          type="checkbox"
+                          name="channel"
+                          value={x}
+                          defaultChecked={c.dest.chosen.includes(x)}
+                        />
+                        {x}
+                      </label>
+                    ))}
+                    <button>Kanalen opslaan</button>
+                  </form>
+                </section>
+                <section>
+                  <h2>Bronmateriaal</h2>
+                  {c.assets.map((a: any, i: number) => (
+                    <p key={i}>
+                      {a.name} · {a.missing ? "ontbreekt" : a.rights}
+                    </p>
+                  ))}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      send("source", {
+                        url: new FormData(e.currentTarget).get("url"),
+                        rights: true,
+                      });
+                    }}
+                  >
+                    <input
+                      required
+                      type="url"
+                      name="url"
+                      placeholder="Drive, YouTube, Twitch of Kick"
+                    />
+                    <label>
+                      <input required type="checkbox" />
+                      Ik heb de gebruiksrechten
+                    </label>
+                    <button>Bron ophalen</button>
+                  </form>
+                </section>
+                <section>
+                  <h2>Montage starten</h2>
+                  <p>
+                    Atlas kiest de fragmenten. Kies A voor spraak en
+                    ondertiteling.
+                  </p>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      send(
+                        "generate",
+                        Object.fromEntries(new FormData(e.currentTarget)),
+                      );
+                    }}
+                  >
+                    <select name="type">
+                      <option value="A">A · Spraak</option>
+                      <option value="B">B · Beeld</option>
+                      <option value="C">C · Beeld</option>
+                    </select>
+                    <label>
+                      Clips{" "}
+                      <input
+                        name="count"
+                        required
+                        type="number"
+                        defaultValue="1"
+                        min="1"
+                        max="5"
+                      />
+                    </label>
+                    <label>
+                      Seconden{" "}
+                      <input
+                        name="target"
+                        type="number"
+                        required
+                        min="5"
+                        max="90"
+                        defaultValue={Math.max(5, Math.min(c.bounds[1], 30))}
+                      />
+                    </label>
+                    <button className="primary" disabled={!c.confirmed}>
+                      Start montage
+                    </button>
+                  </form>
+                </section>
+                <section>
+                  <h2>Automatisering</h2>
+                  <p>
+                    Per campagne ·{" "}
+                    {
+                      (
+                        {
+                          hand: "Handmatig",
+                          semi: "Semiautomatisch",
+                          auto: "Automatisch tot controle",
+                        } as Record<string, string>
+                      )[c.mode?.mode || "hand"]
+                    }
+                  </p>
+                  <p>
+                    Met bevestigde regels en toegestane beelden start één
+                    montage zodra de campagne gereed is. Automatisch controleert
+                    ook de exports. Je keurt publicatie altijd zelf goed.
+                  </p>
+                  <p>{c.mode?.note}</p>
+                  <form
+                    key={JSON.stringify(c.mode)}
+                    onSubmit={(ev) => {
+                      ev.preventDefault();
+                      const p = Object.fromEntries(
+                        new FormData(ev.currentTarget),
+                      );
+                      send(
+                        "mode",
+                        p,
+                        p.mode === "hand"
+                          ? undefined
+                          : "Montage automatisch laten starten voor deze campagne?",
+                      );
+                    }}
+                  >
+                    <select name="mode" defaultValue={c.mode?.mode || "hand"}>
+                      <option value="hand">Handmatig</option>
+                      <option value="semi">Semiautomatisch</option>
+                      <option value="auto">Automatisch tot controle</option>
+                    </select>
+                    <select name="type" defaultValue={c.mode?.type || "A"}>
+                      <option>A</option>
+                      <option>B</option>
+                      <option>C</option>
+                    </select>
+                    <label>
+                      Clips{" "}
+                      <input
+                        required
+                        name="count"
+                        type="number"
+                        min="1"
+                        max="5"
+                        defaultValue={c.mode?.count || 1}
+                      />
+                    </label>
+                    <label>
+                      Seconden{" "}
+                      <input
+                        required
+                        name="target"
+                        type="number"
+                        min="5"
+                        max="90"
+                        defaultValue={
+                          c.mode?.target ||
+                          Math.max(5, Math.min(30, c.bounds[1]))
+                        }
+                      />
+                    </label>
+                    <button>Stand opslaan</button>
+                  </form>
+                </section>
+                <section>
+                  <h2>Lokale AI-assistent</h2>
+                  <p>Vraag om montageadvies. Je start de montage zelf.</p>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      send(
+                        "plan",
+                        Object.fromEntries(new FormData(e.currentTarget)),
+                      );
+                    }}
+                  >
+                    <textarea
+                      name="question"
+                      maxLength={500}
+                      placeholder="Hoe open ik deze clip?"
+                      required
+                    />
+                    <button>Vraag aan Qwen</button>
+                  </form>
+                </section>
+              </div>
+            )}
+          </>
+        )}
+        {tab === 2 &&
+          (c?.edits.length ? (
+            c.edits.map((e: any) => (
+              <section key={e.id + "-" + e.updated}>
+                <h2>
+                  Clip {e.idx} · {e.duration} s
+                </h2>
+                <p>{e.error || e.status}</p>
+                {e.status === "klaar" && (
+                  <div className="ac-editor">
+                    <div>
+                      {video.key === e.id + "-" + e.updated ? (
+                        <>
+                          <video controls playsInline src={video.url} />
+                          <a
+                            href={video.url}
+                            download={"Atlas-" + e.id + ".mp4"}
+                          >
+                            Download MP4
+                          </a>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            className="primary"
+                            disabled={!!waiting}
+                            onClick={() => send("preview", ref(e))}
+                          >
+                            Video ophalen
+                          </button>
+                          <p>
+                            De video blijft 30 minuten beschikbaar in de
+                            beveiligde overdracht. Maximaal 96 MB.
+                          </p>
+                        </>
+                      )}
+                    </div>
+                    <form
+                      onSubmit={(ev) => {
+                        ev.preventDefault();
+                        send(
+                          "edit",
+                          {
+                            ...ref(e),
+                            lines: new FormData(ev.currentTarget).getAll(
+                              "line",
+                            ),
+                          },
+                          "Opnieuw renderen? Eerdere goedkeuringen vervallen.",
+                        );
+                      }}
+                    >
+                      <h3>Titel en ondertiteling</h3>
+                      {e.texts.map((t: any, i: number) => (
+                        <label key={i}>
+                          {t.t0}s{" "}
+                          <input
+                            name="line"
+                            defaultValue={t.text}
+                            required
+                            maxLength={200}
+                          />
+                        </label>
+                      ))}
+                      {e.texts.length > 0 && (
+                        <button>Opslaan en renderen</button>
+                      )}
+                    </form>
+                  </div>
+                )}
+              </section>
+            ))
+          ) : (
+            <section>Nog geen clips voor deze campagne.</section>
+          ))}
+        {tab === 3 && (
+          <>
+            <section>
+              <h2>Social media</h2>
+              {Object.entries(data.channels || {}).map(([k, v]) => (
+                <p key={k}>
+                  {k} · {v ? "verbonden" : "niet gekoppeld"}
+                </p>
+              ))}
+              <p>
+                Accountkoppelingen beheer je lokaal in Atlas. Tijden zijn in
+                Nederlandse tijd.
+              </p>
+            </section>
+            {c?.exports.map((x: any) => (
+              <section key={x.id + "-" + x.updated}>
+                <h2>
+                  {x.platform} · Clip{" "}
+                  {c.edits.find((e: any) => e.id === x.edit_id)?.idx}
+                </h2>
+                <p>{x.approved ? "Goedgekeurd" : x.status}</p>
+                <form
+                  onSubmit={(ev) => {
+                    ev.preventDefault();
+                    send("caption", {
+                      ...ref(x),
+                      caption: new FormData(ev.currentTarget).get("caption"),
+                    });
+                  }}
+                >
+                  <textarea
+                    name="caption"
+                    required
+                    defaultValue={x.caption || ""}
+                  />
+                  <button>Beschrijving opslaan</button>
+                </form>
+                <button onClick={() => send("check", ref(x))}>
+                  Controleer clip
+                </button>
+                {review(x)}
+                <button
+                  disabled={c.demo || x.approved}
+                  onClick={() =>
+                    send(
+                      "approve",
+                      { ...ref(x), confirmed: true },
+                      "Deze export goedkeuren?",
+                    )
+                  }
+                >
+                  Goedkeuren
+                </button>
+                <form
+                  onSubmit={(ev) => {
+                    ev.preventDefault();
+                    send(
+                      "schedule",
+                      {
+                        ...ref(x),
+                        when: new FormData(ev.currentTarget).get("when"),
+                        confirmed: true,
+                      },
+                      "Deze clip daadwerkelijk inplannen op " +
+                        x.platform +
+                        "?",
+                    );
+                  }}
+                >
+                  <input name="when" required type="datetime-local" />
+                  <button
+                    disabled={
+                      c.demo || !x.approved || !data.channels[x.platform]
+                    }
+                  >
+                    {x.platform === "tiktok"
+                      ? "Concept inplannen"
+                      : "Publicatie inplannen"}
+                  </button>
+                </form>
+              </section>
+            ))}
+          </>
+        )}
+        {tab === 4 && (
+          <>
+            {list.map((k) => (
+              <section key={k.id}>
+                <h2>{k.name}</h2>
+                <Stats
+                  items={[
+                    ["Geschat", money(k.money.estimate_cents)],
+                    ["Goedgekeurd", money(k.money.approved_cents)],
+                    ["Ontvangen", money(k.money.paid_cents)],
+                    ["Openstaand", money(k.money.open_cents)],
+                  ]}
+                />
+                {k.posts.map((x: any) => (
+                  <form
+                    key={x.id}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      send("metrics", {
+                        id: x.id,
+                        cid: k.id,
+                        views: new FormData(e.currentTarget).get("views"),
+                      });
+                    }}
+                  >
+                    {x.platform} · {x.status}
+                    <input
+                      required
+                      type="number"
+                      name="views"
+                      min="0"
+                      placeholder="Views"
+                      defaultValue={x.views}
+                    />
+                    <button>Views opslaan</button>
+                  </form>
+                ))}
+              </section>
+            ))}
+          </>
+        )}
+        {tab === 5 && (
+          <>
+            <section>
+              <h2>Atlas-taken</h2>
+              {tasks.map(taskRow)}
+            </section>
+            <section>
+              <h2>Mijn opdrachten</h2>
+              {jobs.map((j) => (
+                <div key={j.id} className="ac-row">
+                  <div>
+                    <b>
+                      {names[j.action]} · {j.state}
+                    </b>
+                    <p>
+                      {date(j.created)} · {j.result?.message}
+                    </p>
+                  </div>
+                  {j.state === "wacht" && (
+                    <button
+                      onClick={() =>
+                        rpc("cancel", { id: j.id })
+                          .then(reload)
+                          .catch((e) => M(e.message))
+                      }
+                    >
+                      Annuleer
+                    </button>
+                  )}
+                </div>
+              ))}
+            </section>
+          </>
+        )}
+        {tab === 6 && (
+          <>
+            <section>
+              <h2>Dell Latitude 3500</h2>
+              <Stats
+                items={[
+                  ["Werkgeheugen", data.ram + " / " + data.total + " GB"],
+                  ["Vrije schijf", data.free + " GB"],
+                  ["Systeembelasting", data.load + " / " + data.cpu],
+                  [
+                    "Ventilator",
+                    data.fan?.length
+                      ? data.fan.join(", ") + " rpm"
+                      : "Onbekend",
+                  ],
+                ]}
+              />
+              <p>Modellen · {data.models?.join(", ") || "Geen verbinding"}</p>
+              <button onClick={() => send("status")}>Verbinding testen</button>
+              <button onClick={() => send("backup")}>
+                Campagnedatabase back-uppen
+              </button>
+            </section>
+            <section>
+              <h2>Campagneplatforms</h2>
+              {Object.entries(data.providers || {}).map(([k, v]) => (
+                <p key={k}>
+                  {k} · {v ? "verbonden" : "niet gekoppeld"}
+                </p>
+              ))}
+            </section>
+          </>
+        )}
+      </fieldset>
+    </main>
+  );
+}

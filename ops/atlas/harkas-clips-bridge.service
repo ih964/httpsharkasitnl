@@ -1,0 +1,17 @@
+[Unit]
+Description=Harkas Admin - Atlas Clips
+After=atlas-dev.service
+Wants=atlas-dev.service
+
+[Service]
+WorkingDirectory=%h/atlas-development/admin-bridge
+ExecStart=%h/atlas-development/.venv/bin/python -u bridge.py
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+CPUQuota=20%
+MemoryMax=512M
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+[Install]
+WantedBy=default.target

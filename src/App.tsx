@@ -48,6 +48,7 @@ import ModuleRoute from "./components/admin/ModuleRoute";
 const HarkasOne = lazy(() => import('./pages/one/HarkasOne'));
 const AdminDocuments = lazy(() => import('./pages/admin/AdminDocuments'));
 const AdminWordEditor = lazy(() => import('./pages/admin/AdminWordEditor'));
+const AdminClips = lazy(() => import('./pages/admin/AdminClips'));
 const AdminPdfEditor = lazy(() => import('./pages/admin/AdminPdfEditor'));
 
 const AdminDemos = lazy(() => import('./pages/admin/AdminDemos'));
@@ -101,6 +102,7 @@ const App = () => (
               <Route index element={<AdminHome />} />
               <Route path="documenten" element={<ModuleRoute adminOnly><Suspense fallback={<div role="status" className="p-6">Documenten laden…</div>}><AdminDocuments /></Suspense></ModuleRoute>} />
               <Route path="word-editor" element={<ModuleRoute adminOnly><Suspense fallback={<div role="status" className="p-6">Word-editor laden…</div>}><AdminWordEditor /></Suspense></ModuleRoute>} />
+              <Route path="ai-clips" element={<ModuleRoute adminOnly><Suspense fallback={<div role="status" className="p-6">AI Clips laden…</div>}><AdminClips /></Suspense></ModuleRoute>} />
               <Route path="pdf-editor" element={<ModuleRoute adminOnly><Suspense fallback={<div role="status" className="p-6">PDF-editor laden…</div>}><AdminPdfEditor /></Suspense></ModuleRoute>} />
               <Route path="demos" element={<ModuleRoute adminOnly><Suspense fallback={<div role="status" className="p-6 text-muted-foreground">Demo’s laden…</div>}><AdminDemos /></Suspense></ModuleRoute>} />
               <Route path="invoices" element={<ModuleRoute module="invoices"><AdminInvoicesWithStatus /></ModuleRoute>} />
