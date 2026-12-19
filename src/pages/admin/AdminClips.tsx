@@ -159,6 +159,35 @@ export default function AdminClips() {
       B(false);
     }
   }
+  function opdracht(input: string) {
+    const q = input.trim().toLowerCase().replace(/[.!?]+$/, "").replace(/\s+/g," ");
+    if (/^(toon |open )?(de |mijn )?(studio|clips)$/.test(q)) return T(2);
+    if (/^(test de verbinding|serverstatus|status|controleer de server)$/.test(q)) return send("status");
+    if (/^(maak een |maak )?back-?up$/.test(q)) return send("backup", {}, "Databaseback-up maken op de Dell 3500?");
+    if (!c) return M("Kies eerst een campagne.");
+    const montage = /^(?:maak|monteer) (een|[1-5]) (?:verticale )?clips? van (\d{1,2}) (?:s|sec|seconden)(?: (?:type )?([abc]))?$/.exec(q);
+    if (montage) {
+      const count = Number(montage[1]) || 1, target = Number(montage[2]), type = (montage[3] || "a").toUpperCase();
+      if (!c.confirmed) return M("Bevestig eerst de campagne onder Campagnes.");
+      if (target < 5 || target > 90) return M("Kies een duur van 5 tot 90 seconden.");
+      return send("generate", {count, target, type}, c.name + " · " + count + " × " + target + " seconden · type " + type + ". Montage starten?");
+    }
+    const check = /^controleer clip (\d+)$/.exec(q);
+    if (check) {
+      const clip = c.edits.find((e:any)=>Number(e.idx)===Number(check[1]));
+      if (!clip || clip.status !== "klaar") return M("Deze clip is nog niet beschikbaar in de Studio.");
+      return send("check", ref(clip), c.name + " · Clip " + clip.idx + " controleren?");
+    }
+    const task = /^(pauzeer|hervat|stop)(?: de taak| de montage)?$/.exec(q);
+    if (task) {
+      const rows = active.filter(t=>t.cid===c.id && (task[1]==="stop" || (task[1]==="hervat") === (t.status==="gepauzeerd")));
+      if (rows.length!==1) return M("Er is geen unieke actieve taak. Kies de taak hieronder.");
+      const action = task[1]==="pauzeer" ? "pauze" : task[1];
+      return send(action, {id:rows[0].id}, c.name + " · " + rows[0].kind + " · " + names[action] + "?");
+    }
+    if (/^advies: .+/.test(q)) return send("plan",{question:input.trim().slice(7).trim()},"Vraag Qwen om advies voor " + c.name + "?");
+    M("Opdracht niet herkend. Gebruik een voorbeeld of begin met ‘Advies: ’ voor een vraag aan Qwen.");
+  }
   function review(x: any) {
     const r = jobs.find((j) => j.result?.ref === x.id)?.result;
     if (!r) return null;
@@ -264,7 +293,7 @@ export default function AdminClips() {
           Laatste bekende gegevens. Opdrachten zijn tijdelijk uitgeschakeld.
         </p>
       )}
-      {[1, 2, 3].includes(tab) && (
+      {[1, 2, 3, 5].includes(tab) && (
         <div className="ac-row">
           <label>
             Campagne{" "}
@@ -796,6 +825,15 @@ export default function AdminClips() {
         )}
         {tab === 5 && (
           <>
+            <section>
+              <h2>Geef een opdracht</h2>
+              <form onSubmit={e=>{ e.preventDefault(); opdracht(String(new FormData(e.currentTarget).get("instructie")||"")); }}>
+                <input name="instructie" aria-label="Opdracht" style={{flex:1,minWidth:0}} required maxLength={500} placeholder="Maak 2 clips van 15 seconden" />
+                <button className="primary">Uitvoeren</button>
+              </form>
+              <p>Maak 2 clips van 15 seconden · Controleer clip 1 · Pauzeer · Hervat · Stop · Serverstatus · Maak een back-up</p>
+              <p>Voor een open vraag aan Qwen kun je beginnen met “Advies: hoe verbeter ik de opening?”</p>
+            </section>
             <section>
               <h2>Atlas-taken</h2>
               {tasks.map(taskRow)}
