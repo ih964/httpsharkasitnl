@@ -17,6 +17,8 @@ const money = (n: number) =>
   );
 const date = (v: string) =>
   v ? new Date(v).toLocaleString("nl-NL") : "Nog geen contact";
+const atTime = (seconds: number) => seconds ? date(new Date(seconds*1000).toISOString()) : "Nog niet gemeten";
+const providerName: Record<string,string> = {cliparmy:"Clip Army", cliphub:"ClipHub", clippers:"Clippers"};
 const names: Record<string, string> = {
   status: "Verbinding testen",
   preview: "Video ophalen",
@@ -155,6 +157,8 @@ export default function AdminClips() {
   const active = tasks.filter((t) =>
     ["bezig", "wacht", "gepauzeerd"].includes(t.status),
   );
+  const queue=data.aiQueue, obs=data.observation;
+  const stale=!s?.online || !obs?.last || Date.now()/1000-obs.last>360;
   const job = jobs.find((j) => j.id === waiting?.id);
   useEffect(() => {
     if (!job || ["wacht", "bezig"].includes(job.state)) return;
@@ -713,7 +717,7 @@ export default function AdminClips() {
                       <h3>Titel en ondertiteling</h3>
                       {e.texts.map((t: any, i: number) => (
                         <label key={i}>
-                          {t.t0}s{" "}
+                          {t.t0}s{" "}{t.review && <strong>· Luister dit stuk na</strong>}
                           <input
                             name="line"
                             defaultValue={t.text}
@@ -832,6 +836,18 @@ export default function AdminClips() {
         )}
         {tab === 4 && (
           <>
+            <section>
+              <h2>Inkomsten per platform</h2>
+              <Stats items={(data.wallets || []).map((w:any)=>[providerName[w.key]||w.key, w.total==null ? "Onbekend" : money(w.total)])}/>
+              {(data.wallets || []).map((w:any)=>
+                <p key={w.key}><strong>{providerName[w.key]||w.key}</strong> · {data.providers?.[w.key] ? "Gekoppeld" : "Niet gekoppeld"}
+                  {w.checked ? " · "+atTime(w.checked)+(w.stale || Date.now()/1000-w.checked>5*3600 ? " · Verouderd" : "") : " · Nog geen meting"}
+                  {w.estimated!=null && " · Geschat "+money(w.estimated)}
+                </p>)}
+              <h3>Weergaven</h3>
+              <p>Elke vier uur bij voldoende capaciteit. De teller van een sociaal kanaal geeft aan hoe vaak een video is bekeken. Het campagneplatform bepaalt hoeveel weergaven meetellen voor de vergoeding.</p>
+              {data.metrics?.at ? <p>{atTime(data.metrics.at)} · {data.metrics.saved} bijgewerkt · {data.metrics.unavailable} niet beschikbaar · {data.metrics.skipped} overgeslagen</p> : <p>Nog geen meetronde gemeld.</p>}
+            </section>
             {list.map((k) => (
               <section key={k.id}>
                 <h2>{k.name}</h2>
@@ -845,6 +861,7 @@ export default function AdminClips() {
                 />
                 {k.posts.map((x: any) => (
                   <div key={x.id}>
+                  {x.views!=null && <p>{x.platform} · {x.views} weergaven · {x.source?.startsWith("api-") ? "Automatisch" : "Ingevoerd"} · {atTime(x.measured)}</p>}
                   {x.valid_views!=null && <p>{x.valid_views} geldige weergaven</p>}
                   {x.submitted && !k.demo && <form key={x.submitted} onSubmit={ev=>{
                     ev.preventDefault();
@@ -929,14 +946,33 @@ export default function AdminClips() {
         )}
         {tab === 6 && (
           <>
+            {queue && <section>
+              <h2>AI-wachtrij</h2>
+              <Stats items={[
+                ["Verwerking", s?.online ? queue.running?.kind || "Vrij" : "Onbekend"],
+                ["In de wacht", s?.online ? queue.waiting : "—"],
+                ["Tegelijk", queue.limit],
+                ["Beschikbaar RAM", data.guard?.available!=null ? data.guard.available+" GiB" : "—"]
+              ]}/>
+              {queue.running && <p>Gestart om {atTime(queue.running.started)}</p>}
+              <p>Minimaal beschikbaar per taak · spraak 9 GiB · tekst 11 GiB · beeld 12 GiB. De volgende taak wacht tot het vorige model is vrijgegeven.</p>
+            </section>}
+            {obs?.last && <section>
+              <h2>Stabiliteit over 24 uur</h2>
+              <p>{obs.afterBoot==null ? "Nog geen herstart gemeten sinds de bewaking begon." : obs.afterBoot===false ? "Herstart gezien. Nog niet alle diensten zijn bereikbaar." : "Alle acht diensten waren na de herstart actief op "+atTime(obs.afterBoot)+"."}</p>
+              <p>{stale ? "Meting verouderd" : obs.covered ? (obs.failures ? "Afwijkingen gemeten" : "24 uur gemeten zonder afwijkingen") : "Meting loopt"} · Iedere vijf minuten · Laatste meting {atTime(obs.last)}</p>
+              <Stats items={[
+                ["Metingen",obs.count],["Afwijkingen",obs.failures],["Hoogste meting",obs.peak==null ? "—" : obs.peak+" °C"],["Langste interval",obs.gap+" s"]
+              ]}/>
+            </section>}
             <section>
               <h2>Dell Latitude 3500</h2>
               {data.services && <details>
-                <summary>Services · {Object.values(data.services).filter(v=>v==="active").length} van 8 actief bij laatste meting</summary>
+                <summary>Services · {Object.values(data.services).filter(v=>v==="active").length} van {Object.keys(data.services).length} actief bij laatste meting</summary>
                 {Object.entries(data.services).map(([name,value])=><p key={name}>{name} · {String(value)}</p>)}
               </details>}
               {data.backup && <p>{data.backup.verified ? "Lokale Atlas-back-up gecontroleerd op "+date(new Date(data.backup.verified*1000).toISOString())+" · "+data.backup.files+" bestanden" : "Nog geen bevestigde Atlas-back-up"}</p>}
-              {data.guard && <p>AI-beveiliging · {data.guard.reason || "Actief"} · Start onder 70 °C · Montagepauze vanaf {data.guard.pause_at ?? 78} °C · Vrijgave onder 62 °C na 60 seconden · Minimaal 6 GB schijfruimte en 9 GB beschikbaar RAM voor AI.</p>}
+              {data.guard && <p>AI-beveiliging · {data.guard.reason || "Actief"} · Start onder 70 °C · Pauze bij {data.guard.pause_at ?? 95} °C of vanaf 80 °C als de ventilator stilstaat of de meting ontbreekt. Na een temperatuurpauze moet de CPU 60 seconden onder 62 °C blijven. Minimaal 6 GiB vrije schijfruimte en 3 GiB RAM als reserve.</p>}
               <Stats
                 items={[
                   ["Werkgeheugen", data.ram + " / " + data.total + " GB"],
