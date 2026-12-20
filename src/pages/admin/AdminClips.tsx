@@ -20,6 +20,9 @@ const date = (v: string) =>
 const names: Record<string, string> = {
   status: "Verbinding testen",
   preview: "Video ophalen",
+  intake: "Campagnecontrole",
+  manual: "Registratie van plaatsing",
+  submission: "Inzendstatus",
   create: "Nieuwe campagne",
   brief: "Briefing inlezen",
   confirm: "Regels bevestigen",
@@ -118,6 +121,7 @@ export default function AdminClips() {
     [error, E] = useState(""),
     [msg, M] = useState(""),
     [busy, B] = useState(false);
+  const [importPlan,setReview]=useState<any>();
   const [waiting,W]=useState<any>();
   const lock = useRef(false);
   async function reload() {
@@ -159,7 +163,9 @@ export default function AdminClips() {
       try {
         if (job.state !== "klaar")
           throw new Error(job.result?.message || job.state);
+        if (job.result?.rows) setReview({...waiting.intake, rows:job.result.rows});
         if (job.result?.cid) {
+          setReview(undefined);
           C(job.result.cid);
           T(1);
         }
@@ -180,7 +186,7 @@ export default function AdminClips() {
     B(true);
     try {
       const id = await rpc("submit", { action, args: { cid: c?.id, ...args } });
-      W({ id, key: args.id + "-" + args.updated });
+      W({ id, intake:action==="intake"?args:undefined, key: args.id + "-" + args.updated });
       M(names[action] + " aangevraagd");
       await reload();
     } catch (e: any) {
@@ -206,7 +212,9 @@ export default function AdminClips() {
     if (check) {
       const clip = c.edits.find((e:any)=>Number(e.idx)===Number(check[1]));
       if (!clip || clip.status !== "klaar") return M("Deze clip is nog niet beschikbaar in de Studio.");
-      return send("check", ref(clip), c.name + " · Clip " + clip.idx + " controleren?");
+      const matches=c.exports.filter((x:any)=>x.edit_id===clip.id);
+      if(matches.length!==1){ T(3); return M("Kies bij Publicatie de export voor deze clip."); }
+      return send("check", ref(matches[0]), c.name + " · Clip " + clip.idx + " controleren?");
     }
     const task = /^(pauzeer|hervat|stop)(?: de taak| de montage)?$/.exec(q);
     if (task) {
@@ -396,6 +404,26 @@ export default function AdminClips() {
         {tab === 1 && (
           <>
             <section>
+              {data.release===4 && <details>
+                <summary>Campagnes uit een overzicht inlezen</summary>
+                <p>Plak de openbare campagnetekst met detailpagina’s. Laat inloggegevens en privélinks weg. Controleer de selectie voor je importeert.</p>
+                <form onChange={()=>setReview(undefined)} onSubmit={ev=>{
+                  ev.preventDefault();
+                  send("intake",Object.fromEntries(new FormData(ev.currentTarget)));
+                }}>
+                  <select name="provider" aria-label="Campagneplatform">
+                    <option value="cliphub">ClipHub</option><option value="cliparmy">Clip Army</option><option value="clippers">Clippers.nl</option>
+                  </select>
+                  <textarea name="raw" aria-label="Campagnetekst" placeholder="Titel, link, vergoeding en voorwaarden" required maxLength={12000} rows={5}/>
+                  <button disabled={busy}>Overzicht controleren</button>
+                </form>
+                {importPlan?.rows.map((r:any,i:number)=><p key={i}>
+                  <strong>{r.title}</strong> · {r.state}
+                  {r.rate!=null && " · "+money(Math.round(100*r.rate))+" per 1.000 weergaven"}
+                  {r.deadline && " · tot "+date(new Date(r.deadline*1000).toISOString())}
+                  {r.key && <button disabled={busy} onClick={()=>send("intake",{provider:importPlan.provider,raw:importPlan.raw,selection:r.key,confirmed:true},r.title+" als nieuwe campagne toevoegen?")}>Toevoegen</button>}
+                </p>)}
+              </details>}
               <details open={!list.length}>
                 <summary>+ Nieuwe campagne</summary>
                 <form
@@ -663,6 +691,7 @@ export default function AdminClips() {
                   Clip {e.idx} · {e.duration} s
                 </h2>
                 <p>{e.error || e.status}</p>
+                {e.status==="klaar" && e.issues && <p>{e.issues.length ? e.issues.join(" · ") : "Teksttiming, beeldverhouding en speelduur gecontroleerd"}</p>}
                 {e.status === "klaar" && (
                   <div className="ac-editor">
                     <StudioVideo key={c.id+"-"+e.id+"-"+e.updated} clip={e} cid={c.id} online={!!s?.online && !data.error && !error} jobs={jobs}/>
@@ -725,6 +754,19 @@ export default function AdminClips() {
                   {c.edits.find((e: any) => e.id === x.edit_id)?.idx}
                 </h2>
                 <p>{x.approved ? "Goedgekeurd" : x.status}</p>
+                {data.release===4 && x.approved && !c.demo && <details>
+                  <summary>Al zelf geplaatst?</summary>
+                  <form onSubmit={ev=>{
+                    ev.preventDefault();
+                    const f=new FormData(ev.currentTarget);
+                    send("manual",{...ref(x),permalink:f.get("permalink"),posted_local:f.get("posted_local"),sound_confirmed:f.has("sound"),confirmed:true},"Bestaande plaatsing registreren zonder upload?");
+                  }}>
+                    <input type="url" required name="permalink" placeholder="Link naar de geplaatste video" />
+                    <label>Geplaatst op <input type="datetime-local" required name="posted_local"/></label>
+                    <label><input type="checkbox" name="sound"/> Vereiste audio toegevoegd</label>
+                    <button>Link registreren</button>
+                  </form>
+                </details>}
                 <form
                   onSubmit={(ev) => {
                     ev.preventDefault();
@@ -802,6 +844,18 @@ export default function AdminClips() {
                   ]}
                 />
                 {k.posts.map((x: any) => (
+                  <div key={x.id}>
+                  {x.valid_views!=null && <p>{x.valid_views} geldige weergaven</p>}
+                  {x.submitted && !k.demo && <form key={x.submitted} onSubmit={ev=>{
+                    ev.preventDefault();
+                    send("submission",{...Object.fromEntries(new FormData(ev.currentTarget)),id:x.id,cid:k.id,previous:x.submitted,confirmed:true},"Inzendstatus bijwerken in Atlas? Dit stuurt niets naar het platform.");
+                  }}>
+                    <label>Inzendstatus · {x.platform} <select name="status" defaultValue={x.submitted}>
+                      {["open","ingediend","goedgekeurd","afgewezen","uitbetaald"].map(v=><option key={v}>{v}</option>)}
+                    </select></label>
+                    <input name="reason" placeholder="Reden bij afwijzing" maxLength={500} defaultValue={x.reason||""}/>
+                    <button>Status opslaan</button>
+                  </form>}
                   <form
                     key={x.id}
                     onSubmit={(e) => {
@@ -824,6 +878,7 @@ export default function AdminClips() {
                     />
                     <button>Views opslaan</button>
                   </form>
+                  </div>
                 ))}
               </section>
             ))}
@@ -876,6 +931,11 @@ export default function AdminClips() {
           <>
             <section>
               <h2>Dell Latitude 3500</h2>
+              {data.services && <details>
+                <summary>Services · {Object.values(data.services).filter(v=>v==="active").length} van 8 actief bij laatste meting</summary>
+                {Object.entries(data.services).map(([name,value])=><p key={name}>{name} · {String(value)}</p>)}
+              </details>}
+              {data.backup && <p>{data.backup.verified ? "Lokale Atlas-back-up gecontroleerd op "+date(new Date(data.backup.verified*1000).toISOString())+" · "+data.backup.files+" bestanden" : "Nog geen bevestigde Atlas-back-up"}</p>}
               {data.guard && <p>AI-beveiliging · {data.guard.reason || "Actief"} · Start onder 70 °C · Montagepauze vanaf {data.guard.pause_at ?? 78} °C · Vrijgave onder 62 °C na 60 seconden · Minimaal 6 GB schijfruimte en 9 GB beschikbaar RAM voor AI.</p>}
               <Stats
                 items={[

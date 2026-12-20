@@ -1,5 +1,6 @@
 """Outbound Harkas Admin bridge. Run as the Atlas user, never root."""
 import threading
+import operations as ops
 import base64, json, os, re, shutil, subprocess, time, sys
 from pathlib import Path
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
@@ -60,6 +61,18 @@ def automate(s):
         cid=c['id']
         rule=modes.get(cid,{})
         if not c['confirmed'] or rule.get('mode') not in ['semi','auto'] or not c['dest']['chosen']:continue
+        t=c['tasks'][0] if c['tasks'] else {}
+        if rule['mode']=='auto' and ops.retryable(t) and not rule.get('retried') and s['guard'].get('ai'):
+            rule['retried']=t['id']
+            persist(modes)
+            try:
+                execute(dict(action='opnieuw_mislukt',args=dict(cid=cid,id=t['id'])))
+                rule['note']='Tijdelijke renderfout. Eenmalig opnieuw gestart.'
+            except Exception:
+                rule['note']='Herstart mislukt. Controleer de taak.'
+            persist(modes)
+            return
+        if not s['guard'].get('ai'):continue
         if c['next']['key']=='maak' and not rule.get('attempted'):
             rule['attempted']=True
             persist(modes)
@@ -83,6 +96,7 @@ def automate(s):
 
 def snapshot():
     s=stats()
+    s.update(release=4,backup=ops.maintenance(),services=ops.services())
     try: s['models']=[m['name'] for m in call('http://127.0.0.1:11434/api/tags',timeout=3)['models']]
     except Exception: s['models']=[]
     groups=call(API+'campaigns')['groups']
@@ -99,10 +113,11 @@ def snapshot():
                 rules=[r['text'] for r in d['rules'] if r['active']],
                 tasks=[fields(t,'id kind status progress detail error created') for t in d['tasks'][:15]],
                 assets=[fields(x,'name kind rights missing') for x in d['assets']],
-                posts=[fields(x,'id platform status views valid_views') for x in d['posts']],
+                posts=[ops.post_info(x) for x in d['posts']],
                 exports=[fields(x,'id edit_id platform caption status approved updated') for x in d['exports']],edits=[])
             for e in d['edits']:
                 ed=fields(e,'id idx status error updated')
+                ed['issues']=ops.quality(e) if e['status']=='klaar' else []
                 ed['texts']=e['edl'].get('text',[])
                 ed['duration']=round(sum(x['out']-x['in'] for x in e['edl']['segments']),2)
                 c['edits'].append(ed)
@@ -130,6 +145,9 @@ def execute(j):
             src.backup(dst)
             check(dst.execute('pragma quick_check').fetchone()[0]=='ok','Back-upcontrole mislukt')
         return {'message':'Atlas-campagnedatabase lokaal gecontroleerd en opgeslagen'}
+    if a=='intake':
+        check(b.get('selection') is None or b.get('confirmed') is True,'Bevestig de selectie')
+        return ops.intake(b.get('provider'),text('raw',12000),b.get('selection'))
     if a=='create':
         check(b.get('provider') in ['cliphub','cliparmy','clippers'],'Onbekend platform')
         c=call(API+'campaigns',dict(name=text('name',120),provider=b['provider']))
@@ -205,7 +223,7 @@ def execute(j):
         ts=e['edl']['text']
         check(len(ts)==len(b['lines']) and all(isinstance(t,str) and 0<len(t.strip())<=200 for t in b['lines']),'Controleer ondertitels')
         send('edits/'+e['id'],dict(text=[dict(t,text=v) for t,v in zip(ts,b['lines'])]),'PATCH')
-    elif a in ['check','caption','approve','schedule']:
+    elif a in ['check','caption','approve','schedule','manual']:
         x=item('exports')
         path='exports/'+x['id']
         if a=='caption':send(path,dict(caption=text('caption',5000)),'PATCH')
@@ -214,10 +232,19 @@ def execute(j):
             return {'ref':x['id'],'review':{i['key']:i['text'] for i in plan['check']['items'] if i.get('key') and i['status']=='controle'},'message':' · '.join(i['text'] for i in plan['check']['items'] if i['status']!='ok')[:1500] or 'Controle geslaagd'}
         else:
             check(not d['campaign']['demo'] and b.get('confirmed') is True,'Niet toegestaan voor demo’s of zonder bevestiging')
-            if a=='approve':send(path+'/approve')
+            if a=='manual':
+                check(x['approved'],'Keur de clip eerst goed')
+                send(path+'/manual-post',ops.manual_args(x['platform'],b))
+            elif a=='approve':send(path+'/approve')
             else:
                 check(x['approved'] and re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d',b['when']),'Keur de clip goed en kies een tijdstip')
                 send(path+'/schedule',dict(when=b['when'],tiktok_mode='draft' if x['platform']=='tiktok' else 'public'))
+    elif a=='submission':
+        post=item('posts')
+        check(not d['campaign']['demo'] and b.get('confirmed') is True and post.get('submission'),'Geen inzending')
+        check(post['submission']['status']==b.get('previous'),'Status gewijzigd')
+        check(b.get('status') in ('open','ingediend','goedgekeurd','afgewezen','uitbetaald'),'Controleer de status')
+        send('posts/'+post['id']+'/submission',dict(status=b['status'],reject_reason=text('reason',500) if b['status']=='afgewezen' else ''),'PATCH')
     elif a=='metrics':
         post=item('posts')
         check(0<=int(b['views'])<=10**10,'Ongeldige views')

@@ -1,0 +1,13 @@
+[Unit]
+Description=Atlas backup and isolated restore test
+StartLimitIntervalSec=3h
+StartLimitBurst=3
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/atlas-development/admin-bridge/maintenance.py
+UMask=0077
+CPUQuota=20%
+Nice=15
+TimeoutStartSec=90min
+Restart=on-failure
+RestartSec=20min
