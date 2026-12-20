@@ -48,7 +48,7 @@ import ModuleRoute from "./components/admin/ModuleRoute";
 const HarkasOne = lazy(() => import('./pages/one/HarkasOne'));
 const AdminDocuments = lazy(() => import('./pages/admin/AdminDocuments'));
 const AdminWordEditor = lazy(() => import('./pages/admin/AdminWordEditor'));
-const AdminClips = lazy(() => import('./pages/admin/AdminClips'));
+const AdminClips = lazy(() => import('./pages/admin/AdminClipsStart'));
 const AdminPdfEditor = lazy(() => import('./pages/admin/AdminPdfEditor'));
 
 const AdminDemos = lazy(() => import('./pages/admin/AdminDemos'));
