@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>Harkas AI Clips · Accounts</title>
+  <link rel="stylesheet" href="harkas-accounts.css">
+  <script src="harkas-accounts.js" defer></script>
+</head>
+<body>
+  <main hidden>
+    <header hidden>
+      <span>Harkas AI Clips</span>
+      <h1>Sociale accounts</h1>
+      <nav aria-label="Kanaal"></nav>
+    </header>
+    <section>
+      <div class="row"><h2></h2><button id="refresh" type="button">Status vernieuwen</button></div>
+      <p role="status" aria-live="polite"></p>
+      <div id="accounts"></div>
+      <div id="controls"></div>
+      <small>Je gegevens gaan via de privéverbinding naar Atlas. Koppelen publiceert niets.</small>
+    </section>
+  </main>
+
+  <template id="instagram">
+    <form autocomplete="off">
+      <p>Gebruik een professioneel Instagram-account en een toegangstoken met publicatierechten.</p>
+      <label>Instagram-toegangstoken<input name="token" type="password" autocomplete="off" minlength="20" required></label>
+      <label>Instagram-account-ID (alleen bij Meta Unified Login)<input name="account_id" inputmode="numeric" pattern="[0-9]{1,24}"></label>
+      <label hidden><input name="extra" type="checkbox" checked> Als extra account toevoegen</label>
+      <button class="primary">Instagram koppelen</button>
+    </form>
+  </template>
+  <template id="facebook">
+    <form autocomplete="off">
+      <p>Gebruik het ID van je Facebook-pagina en de bijbehorende paginatoegangstoken.</p>
+      <label>Pagina-ID<input name="page_id" inputmode="numeric" pattern="[0-9]{5,24}" required></label>
+      <label>Paginatoegangstoken<input name="token" type="password" autocomplete="off" minlength="20" maxlength="8192" required></label>
+      <button class="primary">Facebook koppelen</button>
+    </form>
+  </template>
+  <template id="youtube">
+    <form autocomplete="off">
+      <p>Activeer de YouTube Data API v3 in Google Cloud. Kies bij OAuth een desktop-app en download het JSON-bestand.</p>
+      <label>Google OAuth-client (JSON)<input name="file" type="file" accept=".json,application/json" required></label>
+      <button class="primary">Google-app opslaan</button>
+    </form>
+  </template>
+  <template id="tiktok">
+    <form autocomplete="off">
+      <p>Neem de gegevens over uit TikTok for Developers. Het terugkeeradres moet daar precies zo geregistreerd staan.</p>
+      <label>Client key<input name="client_key" required></label>
+      <label>Client secret<input name="client_secret" type="password" autocomplete="off" required></label>
+      <label>Terugkeeradres<input name="redirect_uri" type="url" required></label>
+      <button class="primary">TikTok-app opslaan</button>
+    </form>
+  </template>
+  <template id="return">
+    <form autocomplete="off">
+      <label>Volledige terugkeerlink na inloggen bij TikTok<input name="url" type="password" autocomplete="off" required></label>
+      <button>TikTok-aanmelding afronden</button>
+    </form>
+  </template>
+  <template id="zernio">
+    <form autocomplete="off">
+      <p>Voor TikTok-projectclips. Gebruik bij de eerste koppeling een sleutel voor één actief TikTok-account. Campagnes gebruiken de rechtstreekse TikTok-koppeling.</p>
+      <label>Zernio API-sleutel<input name="key" type="password" autocomplete="off" minlength="16" maxlength="512" required></label>
+      <button class="primary">Zernio koppelen</button>
+    </form>
+  </template>
+</body>
+</html>

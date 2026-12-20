@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { portalSupabase } from "@/integrations/supabase/client";
+import ClipsAccounts from "./ClipsAccounts";
 import "./AdminClips.css";
 
 const tabs = [
@@ -49,6 +50,13 @@ async function rpc(op: string, p: object = {}) {
   const { data, error } = await portalSupabase.rpc("clips_admin", { op, p });
   if (error) throw new Error(error.message);
   return data;
+}
+function nativeChannels(channels: Record<string, boolean> = {}) {
+  // Een oudere bridge telt ook Zernio mee bij TikTok.
+  if (channels.tiktok && typeof channels.zernio !== "boolean") {
+    return { ...channels, tiktok: undefined };
+  }
+  return channels;
 }
 function Stats({ items }: { items: [string, string | number][] }) {
   return (
@@ -117,7 +125,7 @@ function StudioVideo({clip,cid,online,jobs}:{clip:any,cid:string,online:boolean,
 }
 
 export default function AdminClips() {
-  const [tab, T] = useState(0),
+  const [tab, T] = useState(() => window.location.hash === "#publicatie" ? 3 : 0),
     [s, S] = useState<any>(),
     [cid, C] = useState(""),
     [error, E] = useState(""),
@@ -125,6 +133,10 @@ export default function AdminClips() {
     [busy, B] = useState(false);
   const [importPlan,setReview]=useState<any>();
   const [waiting,W]=useState<any>();
+  const [localChannels, setLocalChannels] = useState<Record<string, boolean>>({});
+  const onAccountStatus = useCallback((channel: string, connected: boolean) => {
+    setLocalChannels((prev) => prev[channel] === connected ? prev : { ...prev, [channel]: connected });
+  }, []);
   const lock = useRef(false);
   async function reload() {
     if (lock.current) return;
@@ -132,6 +144,11 @@ export default function AdminClips() {
     try {
       const a = await rpc("status");
       S(a);
+      // De 3500 meldt zich ook zonder nieuwe momentopname. Wacht op dezelfde kanaalstatus.
+      const channels = nativeChannels(a?.data?.channels);
+      setLocalChannels((prev) => Object.fromEntries(
+        Object.entries(prev).filter(([key, connected]) => channels[key] !== connected),
+      ));
       E("");
     } catch (e: any) {
       E(e.message);
@@ -258,6 +275,9 @@ export default function AdminClips() {
     T(t);
   };
   const disabled = busy || !s?.online || !!error;
+  const channels = nativeChannels(data.channels);
+  const canSchedule = (x: { approved: boolean; platform: string }) =>
+    !disabled && !c.demo && x.approved && channels[x.platform] === true && localChannels[x.platform] !== false;
   const ref = (x: any) => ({ id: x.id, updated: x.updated });
   const taskRow = (t: any) => (
     <div className="ac-row" key={t.id}>
@@ -354,6 +374,9 @@ export default function AdminClips() {
           </label>
           {c?.demo && <b>Demo · publiceren uitgeschakeld</b>}
         </div>
+      )}
+      {tab === 3 && (
+        <ClipsAccounts channels={channels} localChannels={localChannels} onStatus={onAccountStatus} />
       )}
       <fieldset disabled={disabled}>
         {tab === 0 && (
@@ -739,18 +762,6 @@ export default function AdminClips() {
           ))}
         {tab === 3 && (
           <>
-            <section>
-              <h2>Social media</h2>
-              {Object.entries(data.channels || {}).map(([k, v]) => (
-                <p key={k}>
-                  {k} · {v ? "verbonden" : "niet gekoppeld"}
-                </p>
-              ))}
-              <p>
-                Accountkoppelingen beheer je lokaal in Atlas. Tijden zijn in
-                Nederlandse tijd.
-              </p>
-            </section>
             {c?.exports.map((x: any) => (
               <section key={x.id + "-" + x.updated}>
                 <h2>
@@ -806,6 +817,7 @@ export default function AdminClips() {
                 <form
                   onSubmit={(ev) => {
                     ev.preventDefault();
+                    if (!canSchedule(x)) return;
                     send(
                       "schedule",
                       {
@@ -819,12 +831,8 @@ export default function AdminClips() {
                     );
                   }}
                 >
-                  <input name="when" required type="datetime-local" />
-                  <button
-                    disabled={
-                      c.demo || !x.approved || !data.channels[x.platform]
-                    }
-                  >
+                  <label>Nederlandse tijd <input name="when" required type="datetime-local" /></label>
+                  <button disabled={!canSchedule(x)}>
                     {x.platform === "tiktok"
                       ? "Concept inplannen"
                       : "Publicatie inplannen"}

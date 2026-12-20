@@ -94,6 +94,13 @@ def automate(s):
                 persist(modes)
                 return
 
+def channel_status(social):
+    # Only share connection flags. Zernio supports project clips, not campaigns.
+    flags = {p: (social.get(p) or {}).get('connected') is True
+             for p in ('instagram', 'facebook', 'youtube', 'zernio')}
+    flags['tiktok'] = (social.get('tiktok') or {}).get('native_connected') is True
+    return flags
+
 def snapshot():
     s=stats()
     s.update(release=4,backup=ops.maintenance(),services=ops.services())
@@ -101,7 +108,7 @@ def snapshot():
     except Exception: s['models']=[]
     groups=call(API+'campaigns')['groups']
     social=call(API+'social')
-    s['channels']={k:bool((social.get(k) or {}).get('connected')) for k in ['tiktok','instagram','facebook','youtube']}
+    s['channels']=channel_status(social)
     s['providers']={g['name']:bool(g.get('connected')) for g in groups}
     s['campaigns']=[]
     for group in groups:
@@ -238,6 +245,7 @@ def execute(j):
             elif a=='approve':send(path+'/approve')
             else:
                 check(x['approved'] and re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d',b['when']),'Keur de clip goed en kies een tijdstip')
+                check(channel_status(call(API+'social')).get(x['platform']), 'Koppel eerst het publicatiekanaal')
                 send(path+'/schedule',dict(when=b['when'],tiktok_mode='draft' if x['platform']=='tiktok' else 'public'))
     elif a=='submission':
         post=item('posts')
