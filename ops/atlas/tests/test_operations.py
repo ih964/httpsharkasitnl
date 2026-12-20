@@ -4,6 +4,18 @@ import bridge
 import operations as ops
 
 class OperationTests(unittest.TestCase):
+    def test_channel_status(self):
+        social = dict(tiktok=dict(connected=True, native_connected=False, client_key='private'),
+                      zernio=dict(connected=True), instagram=dict(username='name', connected=True),
+                      accounts={'youtube': [{'connected': True}]})
+        self.assertEqual(bridge.channel_status(social), {
+            'instagram': True, 'youtube': False, 'facebook': False,
+            'tiktok': False, 'zernio': True,
+        })
+        social['tiktok']['native_connected'] = True
+        self.assertTrue(bridge.channel_status(social)['tiktok'])
+        self.assertFalse(any(bridge.channel_status({}).values()))
+
     def test_manual(self):
         for url in ('http://youtube.com/watch','https://youtube.com.example.org/video','https://youtube.com@foo.org/example','https://instagram.com/reel/123'):
             with self.assertRaises(ValueError):
