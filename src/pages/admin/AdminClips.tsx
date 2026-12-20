@@ -18,7 +18,7 @@ const money = (n: number) =>
 const date = (v: string) =>
   v ? new Date(v).toLocaleString("nl-NL") : "Nog geen contact";
 const atTime = (seconds: number) => seconds ? date(new Date(seconds*1000).toISOString()) : "Nog niet gemeten";
-const providerName: Record<string,string> = {cliparmy:"Clip Army", cliphub:"ClipHub", clippers:"Clippers"};
+const providerName: Record<string,string> = {cliparmy:"Clip Army", cliphub:"ClipHub", clippers:"Clippers.nl"};
 const names: Record<string, string> = {
   status: "Verbinding testen",
   preview: "Video ophalen",
@@ -840,7 +840,7 @@ export default function AdminClips() {
               <h2>Inkomsten per platform</h2>
               <Stats items={(data.wallets || []).map((w:any)=>[providerName[w.key]||w.key, w.total==null ? "Onbekend" : money(w.total)])}/>
               {(data.wallets || []).map((w:any)=>
-                <p key={w.key}><strong>{providerName[w.key]||w.key}</strong> · {data.providers?.[w.key] ? "Gekoppeld" : "Niet gekoppeld"}
+                <p key={w.key}><strong>{providerName[w.key]||w.key}</strong> · {(data.providers?.[providerName[w.key]] ?? data.providers?.[w.key]) ? "Gekoppeld" : "Niet gekoppeld"}
                   {w.checked ? " · "+atTime(w.checked)+(w.stale || Date.now()/1000-w.checked>5*3600 ? " · Verouderd" : "") : " · Nog geen meting"}
                   {w.estimated!=null && " · Geschat "+money(w.estimated)}
                 </p>)}
